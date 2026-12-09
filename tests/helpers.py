@@ -6,6 +6,18 @@ import io
 import json
 
 
+def url_with_credentials(host: str, user: str = "admin", password: str = "hunter2") -> str:
+    """
+    An ``http`` URL for ``host`` that carries a fake user name and password.
+
+    For the tests that check that a password in a configured URL never reaches a client, a log
+    line or an error message.  It is assembled at run time on purpose: a URL with credentials
+    written out in the source is exactly what secret scanners look for, and the TruffleHog job
+    would fail on it.
+    """
+    return f"http://{user}:{password}@{host}"
+
+
 def parse_sse(text: str) -> list[dict]:
     """Decode a Server-Sent-Events body into the list of JSON events it carries."""
     events = []

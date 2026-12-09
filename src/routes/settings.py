@@ -8,6 +8,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field, model_validator
 
 from .. import backend, config, reranker, turboquant
+from ..textutil import redact_url
 
 router = APIRouter(prefix="/api")
 
@@ -48,7 +49,7 @@ class BackendConfigIn(BaseModel):
 def _backend_payload(cfg: dict) -> dict:
     return {
         **cfg,
-        "llamacpp_host": config.LLAMACPP_HOST,
+        "llamacpp_host": redact_url(config.LLAMACPP_HOST),
         "llamacpp_model": config.LLAMACPP_MODEL,
     }
 

@@ -134,3 +134,17 @@ def test_an_unknown_kv_cache_type_fails_fast_at_startup():
     )
     assert result.returncode != 0
     assert "KV_CACHE_TYPE must be one of" in result.stderr
+
+
+def test_snapshot_returns_the_name_and_the_options_of_one_profile():
+    turboquant.set_config(True, "aggressive")
+    assert turboquant.snapshot() == ("aggressive", {"num_ctx": 4096, "num_batch": 512})
+
+    turboquant.set_config(False, "aggressive")  # disabling falls back to "off"
+    assert turboquant.snapshot() == ("off", {})
+
+
+def test_snapshot_cannot_be_modified_into_the_profile_table():
+    turboquant.set_config(True, "standard")
+    turboquant.snapshot()[1]["num_ctx"] = 1
+    assert turboquant.PROFILES["standard"]["num_ctx"] == 4096

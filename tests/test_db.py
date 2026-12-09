@@ -48,6 +48,17 @@ class TestWithoutInit:
 
 # ── Integration ──────────────────────────────────────────────────────────────
 
+
+def _explain_nearest(embedding) -> str:
+    """The query plan of a nearest-neighbour search, as the app's own connections run it."""
+    with db.get_db() as conn:
+        rows = conn.execute(
+            "EXPLAIN SELECT id FROM documents ORDER BY embedding <=> %s::vector LIMIT 50",
+            (db._vec(embedding),),
+        ).fetchall()
+    return "\n".join(next(iter(r.values())) for r in rows)
+
+
 HNSW = "hnsw is a graph index for approximate vector search"
 CATS = "cats like fish and warm milk"
 PG = "postgres stores relational tables and rows"
@@ -71,6 +82,33 @@ class TestQueries:
             await db.insert_document(text, embed_text(text))
         assert len(await db.find_similar(embed_text(HNSW), 2)) == 2
 
+    async def test_a_wide_candidate_pool_is_not_cut_short_by_the_hnsw_index(
+        self, db_ready, test_dsn
+    ):
+        """An HNSW scan stops at `hnsw.ef_search` rows (40 by default), whatever the LIMIT, unless
+        iterative scans are on.  They are off in pgvector 0.8 and older, so the reranker, which
+        asks for up to 50 candidates, used to get 40 without any warning."""
+        dbname = db_ready.execute("SELECT current_database() AS n").fetchone()["n"]
+        # Force the planner onto the index (a table this small would be scanned sequentially) and
+        # behave like pgvector <= 0.8, where iterative scans are off.
+        settings = ("enable_seqscan", "hnsw.iterative_scan")
+        db_ready.execute(f'ALTER DATABASE "{dbname}" SET enable_seqscan = off')
+        db_ready.execute(f'ALTER DATABASE "{dbname}" SET hnsw.iterative_scan = off')
+        await db.close_db()
+        await db.init_db(test_dsn, 768)  # fresh connections pick the settings up
+        try:
+            for i in range(120):
+                text = f"document {i} about subject {i % 9} and detail {i * 7}"
+                await db.insert_document(text, embed_text(text))
+
+            plan = await asyncio.to_thread(_explain_nearest, embed_text("document 5"))
+            assert "Index Scan using documents_embedding_hnsw_idx" in plan, plan[:300]
+
+            assert len(await db.find_similar(embed_text("document 5"), 50)) == 50
+        finally:
+            for name in settings:
+                db_ready.execute(f'ALTER DATABASE "{dbname}" RESET {name}')
+
     async def test_insert_returns_the_stored_row(self, db_ready):
         row = await db.insert_document("a note", embed_text("a note"))
         assert row["id"] == 1
@@ -91,6 +129,13 @@ class TestQueries:
         assert await db.delete_document(row["id"]) is True
         assert await db.delete_document(row["id"]) is False
 
+    async def test_delete_document_leaves_the_chunks_of_files_alone(self, db_ready):
+        await db.replace_file_chunks("a.txt", [(HNSW, embed_text(HNSW))])
+        chunk_id = db_ready.execute("SELECT id FROM documents").fetchone()["id"]
+
+        assert await db.delete_document(chunk_id) is False
+        assert db_ready.execute("SELECT count(*) AS n FROM documents").fetchone()["n"] == 1
+
     async def test_delete_file_removes_every_chunk(self, db_ready):
         await db.replace_file_chunks("a.txt", [(HNSW, embed_text(HNSW)), (CATS, embed_text(CATS))])
         assert await db.delete_file("a.txt") == 2
@@ -107,6 +152,24 @@ class TestReplaceFileChunks:
             ("a.txt", 1)
         ]
         assert [h["content"] for h in await db.find_similar(embed_text(PG), 10)] == [PG]
+
+    async def test_the_same_file_uploaded_twice_at_once_is_stored_once(self, db_ready):
+        """Each upload deletes the old rows and inserts the new ones.  Without a lock, two of
+        them running together both miss the other's inserts and the file ends up duplicated."""
+        chunks = [(f"{HNSW} {i}", embed_text(f"{HNSW} {i}")) for i in range(5)]
+
+        await asyncio.gather(*(db.replace_file_chunks("race.txt", chunks) for _ in range(8)))
+
+        rows = db_ready.execute(
+            "SELECT chunk_index FROM documents WHERE source_file = 'race.txt' ORDER BY chunk_index"
+        ).fetchall()
+        assert [r["chunk_index"] for r in rows] == [0, 1, 2, 3, 4]
+
+    async def test_different_files_do_not_wait_for_each_other(self, db_ready):
+        await asyncio.gather(
+            *(db.replace_file_chunks(f"f{i}.txt", [(HNSW, embed_text(HNSW))]) for i in range(6))
+        )
+        assert len(await db.list_files()) == 6
 
     async def test_other_files_are_untouched(self, db_ready):
         await db.replace_file_chunks("a.txt", [(HNSW, embed_text(HNSW))])

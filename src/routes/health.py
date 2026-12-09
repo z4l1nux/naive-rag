@@ -3,6 +3,7 @@ import asyncio
 from fastapi import APIRouter, Response
 
 from .. import __version__, backend, config, db, embeddings
+from ..textutil import redact_url
 
 router = APIRouter(prefix="/api")
 
@@ -18,7 +19,7 @@ async def _check_ollama() -> dict:
     except Exception:
         return {
             "ok": False,
-            "host": config.OLLAMA_HOST,
+            "host": redact_url(config.OLLAMA_HOST),
             "missing_models": [],
             "message": embeddings.unavailable_message(),
         }
@@ -34,7 +35,7 @@ async def _check_ollama() -> dict:
         message = "Missing models. Run: " + "; ".join(f"ollama pull {m}" for m in missing)
     return {
         "ok": not missing,
-        "host": config.OLLAMA_HOST,
+        "host": redact_url(config.OLLAMA_HOST),
         "missing_models": missing,
         "message": message,
     }

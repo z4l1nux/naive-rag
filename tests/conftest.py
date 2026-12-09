@@ -36,12 +36,11 @@ os.environ.update(
 import httpx  # noqa: E402
 import psycopg  # noqa: E402
 import pytest  # noqa: E402
-from ollama import AsyncClient  # noqa: E402
 from psycopg import sql  # noqa: E402
 from psycopg.conninfo import make_conninfo  # noqa: E402
 from psycopg.rows import dict_row  # noqa: E402
 
-from src import backend, config, db, embeddings, reranker, turboquant  # noqa: E402
+from src import backend, db, embeddings, reranker, turboquant  # noqa: E402
 from tests import fake_ollama  # noqa: E402
 
 TEST_DATABASE_URL = os.getenv(
@@ -56,9 +55,7 @@ TEST_DATABASE_URL = os.getenv(
 def fake_ollama_client(monkeypatch):
     """Point the app's Ollama client at the in-process fake and record its traffic."""
     fake_ollama.calls.clear()
-    client = AsyncClient(
-        host=config.OLLAMA_HOST, transport=httpx.ASGITransport(app=fake_ollama.app)
-    )
+    client = embeddings.make_client(transport=httpx.ASGITransport(app=fake_ollama.app))
     monkeypatch.setattr(embeddings, "client", client)
     return fake_ollama
 
@@ -74,6 +71,8 @@ def reset_global_state():
     backend._state["backend"] = "ollama"
     reranker._state.update(enabled=False, top_n=10, top_k=3)
     reranker._metrics.clear()
+    reranker._load_error = None
+    reranker._loading = False
 
 
 # ── PostgreSQL ───────────────────────────────────────────────────────────────

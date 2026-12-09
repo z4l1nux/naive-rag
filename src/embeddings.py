@@ -12,29 +12,60 @@ each side; see ``EMBED_QUERY_PREFIX`` / ``EMBED_DOCUMENT_PREFIX`` in ``config.py
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 
+import httpx
 from ollama import AsyncClient, ResponseError
 
 from . import config
 from .errors import BackendError, BackendUnavailable
+from .textutil import redact_url
 
-# Shared with the chat call in rag.py.  Tests replace this attribute with a client
-# wired to an in-process fake (see tests/conftest.py).
-client = AsyncClient(host=config.OLLAMA_HOST)
+
+def make_client(**kwargs) -> AsyncClient:
+    """
+    An Ollama client for ``OLLAMA_HOST``.
+
+    Without a timeout a hung Ollama would hold the request (and, for an upload, its memory)
+    forever.  Extra keyword arguments go to the underlying ``httpx`` client; the tests use them
+    to plug in an in-process fake.
+    """
+    timeout = httpx.Timeout(config.BACKEND_TIMEOUT_SECONDS, connect=5.0)
+    return AsyncClient(host=config.OLLAMA_HOST, timeout=timeout, **kwargs)
+
+
+# Shared with the chat call in rag.py.  Tests replace this attribute (see tests/conftest.py).
+client = make_client()
 
 
 def unavailable_message() -> str:
     return (
-        f"Cannot reach Ollama at {config.OLLAMA_HOST}. Is it running? Start it with `ollama serve`."
+        f"Cannot reach Ollama at {redact_url(config.OLLAMA_HOST)}. Is it running? "
+        "Start it with `ollama serve`."
     )
+
+
+@contextmanager
+def ollama_errors() -> Iterator[None]:
+    """Turn what the Ollama client raises on network trouble into the app's own errors."""
+    try:
+        yield
+    except (ConnectionError, httpx.ConnectTimeout) as exc:
+        raise BackendUnavailable(unavailable_message()) from exc
+    except httpx.TimeoutException as exc:
+        raise BackendError(
+            f"Ollama did not answer within {config.BACKEND_TIMEOUT_SECONDS} s. A large model can "
+            "take a while to load: try again, or raise BACKEND_TIMEOUT_SECONDS."
+        ) from exc
+    except httpx.HTTPError as exc:  # connection dropped half-way, malformed reply...
+        raise BackendError(f"The connection to Ollama failed ({type(exc).__name__}).") from exc
 
 
 async def _embed(texts: list[str]) -> list[list[float]]:
     try:
-        response = await client.embed(model=config.EMBED_MODEL, input=texts)
-    except ConnectionError as exc:
-        raise BackendUnavailable(unavailable_message()) from exc
+        with ollama_errors():
+            response = await client.embed(model=config.EMBED_MODEL, input=texts)
     except ResponseError as exc:
         raise BackendError(
             f"Ollama could not embed with '{config.EMBED_MODEL}': {exc.error}. "

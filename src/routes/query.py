@@ -4,6 +4,7 @@ from pydantic import BaseModel, Field, field_validator
 
 from .. import config
 from ..rag import rag_stream
+from ..textutil import clean_text
 
 router = APIRouter()
 
@@ -15,7 +16,7 @@ class QueryIn(BaseModel):
     @field_validator("question")
     @classmethod
     def not_blank(cls, value: str) -> str:
-        value = value.strip()
+        value = clean_text(value).strip()
         if not value:
             raise ValueError("question must not be empty")
         return value

@@ -3,6 +3,7 @@ from pydantic import BaseModel, Field, field_validator
 
 from .. import config, db
 from ..embeddings import embed_documents
+from ..textutil import clean_text
 
 router = APIRouter()
 
@@ -13,7 +14,7 @@ class DocumentIn(BaseModel):
     @field_validator("content")
     @classmethod
     def not_blank(cls, value: str) -> str:
-        value = value.strip()
+        value = clean_text(value).strip()
         if not value:
             raise ValueError("content must not be empty")
         return value

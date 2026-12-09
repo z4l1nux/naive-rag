@@ -1,3 +1,6 @@
+import io
+import zipfile
+
 import pytest
 
 from src import parsers
@@ -17,6 +20,10 @@ class TestValidateFile:
 
 
 class TestPlainText:
+    def test_nul_characters_are_removed(self):
+        """PostgreSQL text columns cannot store them; PDF extractors emit them regularly."""
+        assert extract_text(b"he\x00llo wor\x00ld", "a.txt") == "hello world"
+
     def test_utf8(self):
         assert extract_text("café — ação".encode(), "a.txt") == "café — ação"
 
@@ -72,3 +79,36 @@ class TestDocx:
         monkeypatch.setattr(parsers, "MAX_UNCOMPRESSED_BYTES", 1000)
         with pytest.raises(ParseError, match="unreasonable size"):
             extract_text(make_docx(["hello"] * 50), "bomb.docx")
+
+    def test_a_real_document_is_far_inside_the_limits(self):
+        paragraphs = [f"Paragraph number {i} with a few words in it." for i in range(5000)]
+        assert extract_text(make_docx(paragraphs), "long.docx").count("Paragraph number") == 5000
+
+    def test_an_xml_bomb_is_refused_before_it_is_parsed(self):
+        """~5 MB of empty paragraphs: a few KB on disk, millions of nodes once parsed."""
+        bomb = io.BytesIO()
+        with zipfile.ZipFile(bomb, "w", zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr("word/document.xml", "<w:p/>" * (parsers.MAX_XML_TAGS + 10))
+        assert len(bomb.getvalue()) < 100_000  # the upload limit would never notice it
+
+        with pytest.raises(ParseError, match="unreasonable size"):
+            extract_text(bomb.getvalue(), "bomb.docx")
+
+    def test_the_tag_budget_is_counted_across_all_the_xml_parts(self, monkeypatch):
+        monkeypatch.setattr(parsers, "MAX_XML_TAGS", 40)
+        with pytest.raises(ParseError, match="unreasonable size"):
+            extract_text(make_docx(["hello"] * 30), "many.docx")
+
+    def test_an_archive_with_thousands_of_entries_is_refused(self, monkeypatch):
+        monkeypatch.setattr(parsers, "MAX_ZIP_ENTRIES", 3)
+        with pytest.raises(ParseError, match="too many files"):
+            extract_text(make_docx(["hello"]), "crowded.docx")
+
+    def test_a_corrupt_member_is_a_parse_error_not_a_crash(self):
+        good = make_docx(["hello"])
+        # Flip bytes in the middle of the archive: the directory survives, the data does not.
+        damaged = bytearray(good)
+        middle = len(damaged) // 2
+        damaged[middle : middle + 40] = bytes(40)
+        with pytest.raises(ParseError):
+            extract_text(bytes(damaged), "damaged.docx")

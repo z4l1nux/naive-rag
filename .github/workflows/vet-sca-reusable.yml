@@ -1,9 +1,11 @@
 name: vet OSS Components
 
 on:
+  # push só na main; branches com PR são cobertas pelo evento pull_request
+  # (evita rodar o vet duas vezes por commit)
   push:
     branches:
-      - "**"
+      - main
   pull_request:
     branches:
       - "**"

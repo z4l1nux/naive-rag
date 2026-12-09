@@ -12,7 +12,7 @@ build/
 # Jupyter
 .ipynb_checkpoints/
 
-# Environment — .env.example deve ir pro git
+# Environment — .env.example is meant to be committed
 .env
 .env.local
 .env.*.local
@@ -27,11 +27,11 @@ Thumbs.db
 *.swp
 *.swo
 
-# Modelos GGUF — arquivos grandes, nao versionar
+# GGUF models — large files, do not commit
 *.gguf
 models/
 
-# llama.cpp — repositorio clonado localmente, nao versionar
+# llama.cpp — a locally cloned repository, do not commit
 llama.cpp/
 
 # HuggingFace cache

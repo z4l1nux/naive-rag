@@ -1,9 +1,27 @@
-.venv/
-__pycache__/
+# Only the application (src/, public/) and the dependency files go into the build context.
+.git
+.github
+.venv
+__pycache__
 *.pyc
 *.pyo
+.pytest_cache
+.ruff_cache
+.vscode
+.idea
+
+# Secrets and local configuration
 .env
+.env.*
+
+# Everything the running app does not need
+tests
+docs
+specs
+skills
 *.md
 *.ipynb
 rag.py
-docs/
+Dockerfile
+docker-compose*.yml
+.dockerignore

@@ -1,12 +1,69 @@
-import os
+"""
+Embeddings via Ollama.
 
-from ollama import AsyncClient
+Uses the batch ``/api/embed`` endpoint (a list in, a list out) instead of the older
+single-text ``/api/embeddings`` one — importing a file is one round-trip per
+``EMBED_BATCH_SIZE`` chunks rather than one per chunk.
 
-client = AsyncClient(host=os.getenv("OLLAMA_HOST", "http://localhost:11434"))
+Queries and documents are embedded through separate functions because some models
+(EmbeddingGemma, nomic-embed-text, ...) are trained with different task prefixes for
+each side; see ``EMBED_QUERY_PREFIX`` / ``EMBED_DOCUMENT_PREFIX`` in ``config.py``.
+"""
 
-EMBED_MODEL = os.getenv("EMBED_MODEL", "embeddinggemma:latest")
+from __future__ import annotations
+
+from collections.abc import Sequence
+
+from ollama import AsyncClient, ResponseError
+
+from . import config
+from .errors import BackendError, BackendUnavailable
+
+# Shared with the chat call in rag.py.  Tests replace this attribute with a client
+# wired to an in-process fake (see tests/conftest.py).
+client = AsyncClient(host=config.OLLAMA_HOST)
 
 
-async def get_embedding(text: str) -> list[float]:
-    res = await client.embeddings(model=EMBED_MODEL, prompt=text)
-    return res.embedding
+def unavailable_message() -> str:
+    return (
+        f"Cannot reach Ollama at {config.OLLAMA_HOST}. Is it running? Start it with `ollama serve`."
+    )
+
+
+async def _embed(texts: list[str]) -> list[list[float]]:
+    try:
+        response = await client.embed(model=config.EMBED_MODEL, input=texts)
+    except ConnectionError as exc:
+        raise BackendUnavailable(unavailable_message()) from exc
+    except ResponseError as exc:
+        raise BackendError(
+            f"Ollama could not embed with '{config.EMBED_MODEL}': {exc.error}. "
+            f"If the model is missing, run `ollama pull {config.EMBED_MODEL}`."
+        ) from exc
+
+    vectors = [list(v) for v in response.embeddings]
+    if len(vectors) != len(texts):
+        raise BackendError(f"Ollama returned {len(vectors)} embeddings for {len(texts)} inputs.")
+    for vector in vectors:
+        if len(vector) != config.EMBEDDING_DIM:
+            raise BackendError(
+                f"'{config.EMBED_MODEL}' returns {len(vector)}-dimensional vectors but "
+                f"EMBEDDING_DIM={config.EMBEDDING_DIM}. Fix EMBEDDING_DIM (and recreate the "
+                "database if it already holds data)."
+            )
+    return vectors
+
+
+async def embed_query(text: str) -> list[float]:
+    """Embed a user question."""
+    (vector,) = await _embed([config.EMBED_QUERY_PREFIX + text])
+    return vector
+
+
+async def embed_documents(texts: Sequence[str]) -> list[list[float]]:
+    """Embed document chunks, ``EMBED_BATCH_SIZE`` at a time, preserving order."""
+    prefixed = [config.EMBED_DOCUMENT_PREFIX + t for t in texts]
+    vectors: list[list[float]] = []
+    for start in range(0, len(prefixed), config.EMBED_BATCH_SIZE):
+        vectors.extend(await _embed(prefixed[start : start + config.EMBED_BATCH_SIZE]))
+    return vectors

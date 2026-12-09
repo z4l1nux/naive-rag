@@ -1,50 +1,51 @@
 ---
 name: changelog
-description: Gera ou atualiza CHANGELOG.md a partir do git log antes de um merge.
+description: Generates or updates CHANGELOG.md from the git log before a merge.
 ---
 
 # Changelog
 
 ## Workflow
 
-### 1. Verificar pré-condições
-Confirme que o comando é executado a partir da raiz do repositório (onde `.git/` existe).
+### 1. Check the preconditions
+Confirm that the command runs from the repository root (where `.git/` exists).
 
-### 2. Executar o script
+### 2. Run the script
 ```bash
 python skills/changelog/scripts/changelog.py
 ```
 
-O script decide sozinho o que fazer:
-- **`CHANGELOG.md` não existe** → lê todo o `git log`, cria o arquivo do zero.
-- **`CHANGELOG.md` existe** → encontra a data mais recente no arquivo (`## YYYY-MM-DD`) e adiciona apenas commits posteriores a essa data.
+The script decides what to do on its own:
+- **`CHANGELOG.md` does not exist, or has no `## YYYY-MM-DD` heading** → reads the whole `git log` and creates the file from scratch. An existing file without a dated heading is replaced.
+- **`CHANGELOG.md` has a dated heading** → takes the date from the first `## YYYY-MM-DD` heading (the newest one, because the file is sorted newest first) and adds only the commits from later days.
 
-### 3. Revisar o resultado
-Abra `CHANGELOG.md` e confirme que as entradas novas estão corretas. Se necessário, edite mensagens de commit que ficaram genéricas antes de fazer o merge.
+### 3. Review the result
+Open `CHANGELOG.md` and confirm that the new entries are correct. If necessary, edit the entries whose commit messages came out generic before you merge.
 
-### 4. Fazer commit do changelog (opcional)
+### 4. Commit the changelog (optional)
 ```bash
 git add CHANGELOG.md
 git commit -m "docs: update changelog"
 ```
 
-## Formato gerado
+## Generated format
 
 ```markdown
 # Changelog
 
 ## 2026-04-20
-- feat: adicionar página About Us
-- fix: corrigir validação do formulário
+- feat: add About Us page
+- fix: correct form validation
 
 ## 2026-04-19
-- feat: implementar dashboard
+- feat: implement dashboard
 ```
 
-Seções ordenadas da mais recente para a mais antiga. Cada linha é o subject do commit (`git log --format=%s`).
+Sections are sorted from newest to oldest. Each line is the commit subject (`git log --format=%s`).
 
 ## Constraints
-- Rodar sempre a partir da raiz do repositório.
-- Não edite o script para filtrar commits — filtre as mensagens na revisão manual (passo 3).
-- Se `CHANGELOG.md` tiver sido editado manualmente e a data do cabeçalho `## ` mais recente for futura, o script não adicionará nada. Corrija a data manualmente antes de rodar.
-- O script não faz commit automaticamente — isso é responsabilidade do analista.
+- Always run from the repository root.
+- Do not edit the script to filter commits. Filter the messages during the manual review (step 3).
+- If `CHANGELOG.md` was edited by hand and its first `## YYYY-MM-DD` heading has a date in the future, the script adds nothing. Fix the date manually before running.
+- Commits made on the same day as that first heading are skipped and never added later. Run the script after the day's last commit, or add the missing lines by hand.
+- The script does not commit automatically. That is up to the maintainer.

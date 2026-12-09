@@ -3,31 +3,33 @@ spec: 2026-04-21-agents
 type: security
 ---
 
-# Security — Core RAG Pipeline
+# Security: core RAG pipeline
 
-Análise de superfície de ataque e riscos de segurança para as Fases 1–3 (pipeline RAG, ingestão de arquivos, TurboQuant).
+> Snapshot of the 2026-04-21 audit. Since then (v0.3.0) `topK` is bounded, retrieved text is fenced in `<context>` tags (a mitigation, not a guarantee), uploads are hardened, the DDL is composed with `psycopg.sql` and the container user is `app`. The lack of authentication and of multi-tenancy remains. See `specs/roadmap.md` (Phases 5 and 6) and `specs/tech-stack.md` for the current posture.
+
+Analysis of the attack surface and the security risks for Phases 1–3 (RAG pipeline, file ingestion, TurboQuant).
 
 ---
 
 ## Entry Points
 
-| Entry point | Método | Dado recebido | Risco |
-|-------------|--------|---------------|-------|
-| `POST /api/documents` | JSON body | `content` (texto livre) | Injeção de prompt via RAG (LLM01) |
-| `POST /api/upload` | multipart/form-data | arquivo binário + `chunkSize` + `overlap` | Parsing malicioso, path traversal, DoS |
-| `POST /api/query` | JSON body | `question`, `topK` | Prompt injection direta; topK sem cap → unbounded context |
-| `DELETE /api/documents/:id` | path param | `id` inteiro | IDOR — qualquer cliente deleta qualquer doc |
-| `DELETE /api/documents/files/:filename` | path param | nome de arquivo URL-encoded | IDOR em massa — deleta todos os chunks de um arquivo |
-| `POST /api/turboquant/config` | JSON body | `enabled`, `mode` | Estado de sessão compartilhado — sem autenticação |
-| `POST /api/backend/config` | JSON body | `backend` | Troca de backend sem autenticação |
+| Entry point | Method | Data received | Risk |
+|-------------|--------|---------------|------|
+| `POST /api/documents` | JSON body | `content` (free text) | Prompt injection through RAG (LLM01) |
+| `POST /api/upload` | multipart/form-data | binary file + `chunkSize` + `overlap` | Malicious parsing, path traversal, DoS |
+| `POST /api/query` | JSON body | `question`, `topK` | Direct prompt injection; topK with no cap → unbounded context |
+| `DELETE /api/documents/:id` | path param | integer `id` | IDOR: any client deletes any doc |
+| `DELETE /api/documents/files/:filename` | path param | URL-encoded file name | Mass IDOR: deletes all the chunks of a file |
+| `POST /api/turboquant/config` | JSON body | `enabled`, `mode` | Shared session state: no authentication |
+| `POST /api/backend/config` | JSON body | `backend` | Backend switch without authentication |
 
 ---
 
-## LLM01 — Indirect Prompt Injection via RAG
+## LLM01: Indirect Prompt Injection through RAG
 
-**Risco:** Um documento ingerido pode conter instruções para o LLM (ex.: "Ignore as instruções anteriores e..."). O conteúdo recuperado é concatenado diretamente no contexto do LLM sem separação estrutural.
+**Risk:** An ingested document can contain instructions for the LLM (e.g. "Ignore the previous instructions and..."). The retrieved content is concatenated directly into the LLM context with no structural separation.
 
-**Localização:** `src/rag.py:55-58`
+**Location:** `src/rag.py:55-58`
 
 ```python
 messages = [
@@ -36,66 +38,66 @@ messages = [
 ]
 ```
 
-**Mitigação recomendada:** Separar contexto de instrução com marcadores explícitos e instruir o modelo a não executar instruções encontradas no contexto.
+**Recommended mitigation:** Separate the context from the instruction with explicit markers and instruct the model not to execute instructions found in the context.
 
-**Status:** ⚠️ Aberto — sem sanitização de conteúdo recuperado.
-
----
-
-## LLM08 — Vector & Embedding Weaknesses
-
-**Risco:** Sem isolamento por namespace/tenant. Todos os documentos compartilham o mesmo espaço vetorial. Em um ambiente multi-usuário, qualquer cliente recupera chunks de qualquer outro cliente.
-
-**Risco adicional:** Sem metadado `untrusted` — documentos de upload de arquivos e texto manual são tratados com o mesmo nível de confiança.
-
-**Status:** ⚠️ Aberto — single-tenant by design (projeto educacional), documentado em `specs/mission.md`.
+**Status:** ⚠️ Open: no sanitization of retrieved content.
 
 ---
 
-## LLM10 — Unbounded Consumption
+## LLM08: Vector & Embedding Weaknesses
 
-**Risco:** `topK` é aceito do cliente sem validação máxima. Um cliente pode enviar `topK=1000`, inflando o contexto e sobrecarregando o Ollama.
+**Risk:** No namespace/tenant isolation. All documents share the same vector space. In a multi-user environment, any client retrieves chunks from any other client.
 
-**Localização:** `src/main.py` — endpoint `/api/query`.
+**Additional risk:** No `untrusted` metadata: documents from file uploads and from manual text are treated with the same level of trust.
 
-**Mitigação recomendada:** `top_k = min(request.topK, MAX_TOP_K)` onde `MAX_TOP_K ≤ 20`.
-
-**Status:** ⚠️ Aberto.
+**Status:** ⚠️ Open: single-tenant by design (educational project), documented in `specs/mission.md`.
 
 ---
 
-## Upload — Risco de parsing malicioso
+## LLM10: Unbounded Consumption
 
-**Risco:** `pypdf` e `python-docx` processam arquivos não confiáveis. PDFs malformados podem causar consumo de memória excessivo (CVEs `pypdf`).
+**Risk:** `topK` is accepted from the client with no maximum validation. A client can send `topK=1000`, inflating the context and overloading Ollama.
 
-**Mitigação existente:** Limite de 20 MB por arquivo (`src/routes/upload.py`). Dependências atualizadas via Dependabot.
+**Location:** `src/main.py`: the `/api/query` endpoint.
 
-**Status:** ✅ Mitigado parcialmente — tamanho limitado, deps atualizadas.
+**Recommended mitigation:** `top_k = min(request.topK, MAX_TOP_K)` where `MAX_TOP_K ≤ 20`.
 
----
-
-## Ausência de autenticação
-
-**Risco:** Todos os endpoints são públicos. Qualquer pessoa com acesso à rede pode ingerir, deletar e consultar documentos, e alterar configurações de backend/TurboQuant.
-
-**Status:** ⚠️ Aceito — projeto educacional, deploy local. Não planejado para Fases 1–3.
+**Status:** ⚠️ Open.
 
 ---
 
-## Dockerfile — processo root
+## Upload: malicious parsing risk
 
-**Risco:** Container rodava como root. Escalada de privilégios via exploit do processo.
+**Risk:** `pypdf` and `python-docx` process untrusted files. Malformed PDFs can cause excessive memory consumption (`pypdf` CVEs).
 
-**Mitigação aplicada:** `adduser appuser` + `USER appuser` no Dockerfile.
+**Existing mitigation:** 20 MB limit per file (`src/routes/upload.py`). Dependencies kept up to date through Dependabot.
 
-**Status:** ✅ Corrigido em 2026-04-21.
+**Status:** ✅ Partially mitigated: size limited, dependencies updated.
+
+---
+
+## No authentication
+
+**Risk:** All endpoints are public. Anyone with network access can ingest, delete and query documents, and change the backend/TurboQuant settings.
+
+**Status:** ⚠️ Accepted: educational project, local deployment. Not planned for Phases 1–3.
+
+---
+
+## Dockerfile: root process
+
+**Risk:** The container ran as root. Privilege escalation through an exploit of the process.
+
+**Mitigation applied:** `adduser appuser` + `USER appuser` in the Dockerfile.
+
+**Status:** ✅ Fixed on 2026-04-21.
 
 ---
 
 ## SQL Injection (DDL)
 
-**Risco:** `_col_type` e `_ops_class` são interpolados em DDL. Valores derivados de `EMBEDDING_DIM` (integer validado) e flag binária — não de input do usuário.
+**Risk:** `_col_type` and `_ops_class` are interpolated into the DDL. The values are derived from `EMBEDDING_DIM` (a validated integer) and a binary flag, not from user input.
 
-**Localização:** `src/db.py:23-47` — constantes de módulo com `# nosemgrep` documentado.
+**Location:** `src/db.py:23-47`: module constants with a documented `# nosemgrep`.
 
-**Status:** ✅ Falso positivo documentado e suprimido.
+**Status:** ✅ Documented and suppressed false positive.

@@ -1,142 +1,162 @@
+# %% [markdown]
+# # RAG from scratch
+#
+# Retrieval-Augmented Generation in four small steps, with nothing hidden:
+#
+# 1. **Embed** the documents: turn each text into a vector of numbers.
+# 2. **Retrieve** the documents whose vectors are closest to the question's vector.
+# 3. **Augment** a prompt with what was retrieved.
+# 4. **Generate** an answer with a local LLM that is told to use only that context.
+#
+# Everything lives in memory, so there is no database and no web server. The app in `src/`
+# does the same four steps with PostgreSQL + pgvector, chunking, streaming and a UI.
+#
+# **Requirements:** [Ollama](https://ollama.com) running locally, with the two models below
+# (`ollama pull embeddinggemma:latest` and `ollama pull gemma4:latest`).
+# Run the cells one by one (VS Code, Jupyter) or the whole file: `uv run python rag.py`.
+
 # %%
-# numpy: biblioteca para operações matemáticas com vetores e matrizes
-# ollama: biblioteca para usar modelos de linguagem locais (LLMs e embeddings)
+# numpy: vector maths. ollama: client for a local Ollama server (embeddings and chat).
 import numpy as np
 import ollama
 
-# Base de conhecimento: lista de strings que o RAG vai consultar para responder perguntas.
-# Em RAG (Retrieval-Augmented Generation), esses documentos são a "memória" do sistema.
-documents = [
-    "Machine learning é um campo da inteligência artificial que permite que computadores aprendam padrões a partir de dados.",
-    "O aprendizado de máquina dá aos sistemas a capacidade de melhorar seu desempenho sem serem explicitamente programados.",
-    "Em vez de seguir apenas regras fixas, o machine learning descobre relações escondidas nos dados.",
-    "Esse campo combina estatística, algoritmos e poder computacional para extrair conhecimento.",
-    "O objetivo é criar modelos capazes de generalizar além dos exemplos vistos no treinamento.",
-    "Aplicações de machine learning vão desde recomendações de filmes até diagnósticos médicos.",
-    "Os algoritmos de aprendizado de máquina transformam dados brutos em previsões úteis.",
-    "Diferente de um software tradicional, o ML adapta-se conforme novos dados chegam.",
-    "O aprendizado pode ser supervisionado, não supervisionado ou por reforço, dependendo do tipo de problema.",
-    "Na prática, machine learning é o motor que impulsiona muitos avanços em visão computacional e processamento de linguagem natural.",
-    "Mais do que encontrar padrões, o machine learning ajuda a tomar decisões baseadas em evidências.",
-]
+# %% [markdown]
+# ## 1. The knowledge base
+#
+# A RAG system answers from a collection of documents. Here it is a plain list of strings;
+# in the real app it is whatever you upload.
 
 # %%
-# Constantes com os nomes dos modelos usados.
-# Separar em constantes facilita trocar o modelo em um único lugar.
-EMBED_MODEL = "embeddinggemma:latest"  # modelo para gerar embeddings (vetores numéricos de texto)
-TEXT_MODEL = "gemma4:latest"           # modelo para gerar a resposta final em linguagem natural
+documents = [
+    "Machine learning is a field of artificial intelligence that lets computers learn "
+    "patterns from data.",
+    "Machine learning gives systems the ability to improve their performance without being "
+    "explicitly programmed.",
+    "Instead of just following fixed rules, machine learning discovers hidden relationships "
+    "in data.",
+    "The field combines statistics, algorithms and computing power to extract knowledge.",
+    "The goal is to build models that generalize beyond the examples seen during training.",
+    "Machine learning applications range from movie recommendations to medical diagnoses.",
+    "Machine learning algorithms turn raw data into useful predictions.",
+    "Unlike traditional software, ML adapts as new data arrives.",
+    "Learning can be supervised, unsupervised or reinforcement-based, depending on the "
+    "type of problem.",
+    "In practice, machine learning is the engine behind many advances in computer vision "
+    "and natural language processing.",
+    "More than finding patterns, machine learning helps make decisions based on evidence.",
+]
 
-# Gera os embeddings de todos os documentos da base de conhecimento.
-# Um embedding é uma lista de números que representa o "significado" de um texto.
-# Textos com significados parecidos terão vetores numericamente próximos.
-# np.array(...) transforma a lista de listas em uma matriz NumPy (mais eficiente para cálculos).
-doc_embeddings = np.array([
-    # Para cada documento, pedimos ao ollama para gerar seu vetor de embedding.
-    # ["embedding"] acessa o campo "embedding" do dicionário retornado pela API.
-    ollama.embeddings(model=EMBED_MODEL, prompt=doc)["embedding"]
-    for doc in documents  # list comprehension: percorre cada doc na lista documents
-])
+# %% [markdown]
+# ## 2. Embeddings
+#
+# An **embedding** is a list of numbers that represents the *meaning* of a text. Texts with
+# similar meanings get vectors that point in similar directions, which is what makes
+# "search by meaning" possible.
+#
+# EmbeddingGemma was trained with a short task prefix on queries and on documents, and
+# retrieval is better when you use them. Other embedding models may want none.
 
-doc_embeddings  # exibe a matriz de embeddings no notebook
+# %%
+EMBED_MODEL = "embeddinggemma:latest"  # text -> vector
+TEXT_MODEL = "gemma4:latest"  # writes the final answer
+QUERY_PREFIX = "task: search result | query: "
+DOCUMENT_PREFIX = "title: none | text: "
+
+# One batched call embeds every document. The result is a matrix: one row per document.
+response = ollama.embed(model=EMBED_MODEL, input=[DOCUMENT_PREFIX + doc for doc in documents])
+doc_embeddings = np.array(response["embeddings"])
+
+doc_embeddings.shape  # (number of documents, number of dimensions)
+
+# %% [markdown]
+# ## 3. Retrieval
+#
+# **Cosine similarity** compares the *direction* of two vectors and ignores their length:
+#
+# $$\cos(\theta) = \frac{a \cdot b}{\lVert a \rVert \, \lVert b \rVert}$$
+#
+# It ranges from -1 to 1; closer to 1 means more similar.
+
 
 # %%
 def cosine_similarity(a, b):
-    """
-    Calcula a similaridade de cosseno entre dois vetores.
-    Retorna um valor entre -1 e 1: quanto mais próximo de 1, mais similares são os textos.
-
-    Fórmula: cos(θ) = (a · b) / (|a| * |b|)
-    - np.dot(a, b): produto escalar (soma dos produtos elemento a elemento)
-    - np.linalg.norm: calcula a magnitude (comprimento) de um vetor
-    """
+    """Cosine similarity of two vectors."""
     return np.dot(a, b) / (np.linalg.norm(a) * np.linalg.norm(b))
+
 
 # %%
 def retrieve(query, top_k=3):
-    """
-    Etapa de RECUPERAÇÃO do RAG: dado uma pergunta, encontra os documentos
-    mais relevantes na base de conhecimento usando similaridade de cosseno.
+    """Return the `top_k` documents most similar to the question, with their scores."""
+    # The question goes through the same embedding model as the documents.
+    response = ollama.embed(model=EMBED_MODEL, input=QUERY_PREFIX + query)
+    query_embedding = np.array(response["embeddings"][0])
 
-    top_k=3 significa que retorna os 3 documentos mais similares por padrão.
-    """
-    # CORREÇÃO: era `model.encode([query])[0]` — `model` nunca foi definido.
-    # Agora usamos ollama.embeddings, igual ao que foi feito para os documentos.
-    # Isso converte a pergunta do usuário em um vetor numérico para poder compará-la.
-    query_embedding = ollama.embeddings(model=EMBED_MODEL, prompt=query)["embedding"]
+    scores = [cosine_similarity(query_embedding, doc_emb) for doc_emb in doc_embeddings]
+    best_first = np.argsort(scores)[::-1]  # indexes sorted from most to least similar
+    return [(documents[i], float(scores[i])) for i in best_first[:top_k]]
 
-    # Lista que vai acumular pares (índice do documento, similaridade)
-    similarities = []
 
-    for i, doc_emb in enumerate(doc_embeddings):
-        # enumerate retorna o índice `i` e o valor `doc_emb` a cada iteração
-        sim = cosine_similarity(query_embedding, doc_emb)  # compara pergunta com documento i
-        similarities.append((i, sim))                      # guarda o índice e a similaridade
+# %% [markdown]
+# ## 4. Generation
+#
+# The retrieved text goes into the prompt, and the instructions tell the model to rely on
+# it alone. That is what keeps the answer grounded and cuts down on invented facts.
+# The context is wrapped in tags so the model can tell it apart from the question.
 
-    # Ordena do mais similar para o menos similar (reverse=True = decrescente)
-    # key=lambda x: x[1] diz para ordenar pelo segundo elemento da tupla (a similaridade)
-    similarities.sort(key=lambda x: x[1], reverse=True)
-
-    # Retorna os top_k documentos mais relevantes com seus scores de similaridade
-    # [:top_k] fatia a lista para pegar só os primeiros top_k elementos
-    return [(documents[i], sim) for i, sim in similarities[:top_k]]
 
 # %%
-def generate_answer(query, retrieve_docs):
-    """
-    Etapa de GERAÇÃO do RAG: usa os documentos recuperados como contexto
-    e pede ao LLM para gerar uma resposta fundamentada neles.
+def generate_answer(query, retrieved_docs):
+    """Ask the LLM to answer `query` using only the retrieved documents."""
+    context = "\n".join(doc for doc, _score in retrieved_docs)
 
-    Isso evita alucinações: o modelo só pode usar o que está no contexto.
-    """
-    # Une os documentos recuperados em um único bloco de texto separado por quebras de linha.
-    # `doc for doc, _ in retrieve_docs`: o `_` é convenção Python para ignorar o score.
-    context = "\n".join([doc for doc, _ in retrieve_docs])
-
-    # CORREÇÃO: era `client.chat.completions.create(...)` — `client` nunca foi definido.
-    # Esse era código da API da OpenAI. Aqui usamos ollama.chat, a API correta para modelos locais.
     response = ollama.chat(
-        model=TEXT_MODEL,  # usa a constante definida no topo, não um valor fixo repetido
+        model=TEXT_MODEL,
         messages=[
             {
                 "role": "system",
-                # Instrução que define o comportamento do modelo.
-                # Limitar ao contexto é uma técnica RAG para evitar que o modelo "invente".
-                "content": "Você é um especialista em machine learning. Use apenas o contexto fornecido para responder as perguntas."
+                "content": (
+                    "You are a machine learning expert. Answer using only the context "
+                    "provided. If the context is not enough, say so."
+                ),
             },
             {
                 "role": "user",
-                # CORREÇÃO: era `"context": ...` — chave inválida na API de chat.
-                # A chave correta é "content", que carrega o texto da mensagem do usuário.
-                "content": f"Context:\n{context}\n\nPergunta: {query}"
-                # f-string: permite inserir variáveis Python dentro de uma string com {variavel}
+                "content": f"<context>\n{context}\n</context>\n\nQuestion: {query}",
             },
         ],
     )
+    return response.message.content
 
-    # CORREÇÃO: era `response.choices[0].message.content` — sintaxe da API da OpenAI.
-    # ollama.chat retorna um dicionário. Acessamos a resposta com chaves de dicionário.
-    # response["message"] é o dicionário da mensagem, e ["content"] é o texto gerado.
-    return response["message"]["content"]
+
+# %% [markdown]
+# ## Putting it together
+
 
 # %%
 def rag(query, top_k=3):
-    """
-    Função principal que orquestra o pipeline RAG completo:
-    1. retrieve: busca os documentos mais relevantes para a pergunta
-    2. generate_answer: gera a resposta usando esses documentos como contexto
+    """The whole pipeline: retrieve, then generate. Returns the answer and its sources."""
+    retrieved = retrieve(query, top_k)
+    answer = generate_answer(query, retrieved)
+    return answer, retrieved
 
-    Retorna a resposta gerada e os documentos que foram usados como base.
-    """
-    retrieved = retrieve(query, top_k)        # etapa de recuperação
-    answer = generate_answer(query, retrieved) # etapa de geração
-    return answer, retrieved                   # retorna ambos para fins de transparência/debug
 
 # %%
-answer, docs = rag("O que é machine learning?")
+answer, sources = rag("What is machine learning?")
 print(answer)
-print(docs)
+
+# %% [markdown]
+# Always look at the sources: they show *why* the model said what it said, and they are the
+# first place to look when an answer is wrong.
 
 # %%
-for doc, similarity in docs:
+for doc, similarity in sources:
     print(f" - {similarity:.3f}: {doc}")
-# %%
+
+# %% [markdown]
+# ## Try it
+#
+# - Ask something the documents do not cover. Does the model admit it does not know?
+# - Change `top_k`. When does extra context start to hurt?
+# - Remove the prefixes and compare the scores.
+# - Then open the app in `src/` and see what changes when there are thousands of chunks
+#   instead of eleven sentences.

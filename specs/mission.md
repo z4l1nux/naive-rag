@@ -1,28 +1,33 @@
 # Mission
 
-## Propósito
+## Purpose
 
-naive-rag é uma **referência educacional** de pipeline RAG completo, rodando inteiramente local — sem nenhuma API externa paga.
+naive-rag is a transparent, framework-free RAG lab that runs entirely on your machine, with no paid external API. It serves two audiences equally:
 
-O objetivo é mostrar, com código legível e sem mágica, como cada peça de um sistema RAG funciona: chunking, embeddings, busca vetorial, geração com streaming. Clareza e simplicidade têm precedência sobre otimizações prematuras.
+- **People learning RAG.** A complete pipeline in readable code, with no magic: chunking, embeddings, vector search, optional reranking and streamed generation. Clarity and simplicity come before premature optimization.
+- **People who want a solid starting point for a real project.** It ships the parts most demos leave out: tests, a hardened container, CI and input limits.
 
-## Princípios
+Your documents and questions never leave the machine. The only downloads are models and container images.
 
-- **Local-first** — tudo roda na sua máquina. Sem OpenAI, sem custos por token, sem dados saindo do ambiente.
-- **Explícito sobre implícito** — cada módulo faz uma coisa e a faz de forma óbvia. O código é o documento.
-- **Zero abstrações desnecessárias** — sem frameworks de orquestração (LangChain, LlamaIndex). A pipeline está visível em `src/rag.py`.
-- **Experimental por natureza** — é um laboratório pessoal. Novas técnicas (quantização, reranking) entram como experimentos, não como features de produto.
+## Principles
 
-## O que este projeto não é
+- **Local-first**: everything runs on your machine. No OpenAI, no per-token costs, no data leaving the environment.
+- **Explicit over implicit**: each module does one thing and does it obviously. The code is the documentation.
+- **No unnecessary abstractions**: no orchestration frameworks (LangChain, LlamaIndex). The pipeline is visible in `src/rag.py`.
+- **Experimental by nature**: it is a lab. New techniques (reranking, KV-cache tuning) arrive as experiments, not product features, and are labelled as experiments.
+- **Honest about what is measured**: say what is measured and what is estimated. The KV-cache lab shows a formula, not a measurement, and says so.
 
-- Não é um produto para usuários finais.
-- Não é um template production-ready para escalar a múltiplos usuários.
-- Não tem SLA, versionamento de API estável ou suporte.
+## What this project is not
 
-## Artefatos educacionais
+- Not a product for end users.
+- Not production-ready as it stands. It is a good foundation, but it has no authentication, no rate limiting and no multi-tenancy (all documents share one namespace). [`docs/using-as-a-template.md`](../docs/using-as-a-template.md) lists what to add before real users depend on it.
+- No SLA and no stable API versioning. Support is best effort.
 
-| Arquivo | Propósito |
-|---------|-----------|
-| `rag.py` (raiz) | Script original — RAG mínimo com embeddings em memória |
-| `rag.ipynb` | Notebook explorável passo a passo |
-| `src/` | Aplicação web completa como extensão natural dos scripts acima |
+## Educational artifacts
+
+| File | Purpose |
+|------|---------|
+| `rag.py` (root) | The original script: a minimal RAG with in-memory embeddings |
+| `rag.ipynb` | A notebook that walks through it step by step |
+| `src/` | The full web application, as a natural extension of the scripts above |
+| `docs/learning-path.md` | A guided order for reading the code, with exercises |

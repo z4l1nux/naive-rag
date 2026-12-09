@@ -3,61 +3,63 @@ spec: 2026-04-21-reranking
 type: security
 ---
 
-# Security — Re-ranking pós-retrieval
+# Security: post-retrieval reranking
 
-Análise de superfície de ataque e riscos introduzidos pela Fase 4 (reranker).
+> Snapshot of the 2026-04-21 audit. Since then (v0.3.0) `top_n` is capped at 50 on the server, the metrics no longer store questions and the model loads in the background. The model supply-chain risk and the lack of authentication remain. See `specs/roadmap.md` (Phases 5 and 6) and `specs/tech-stack.md` for the current posture.
 
----
-
-## Entry Points novos (Fase 4)
-
-| Entry point | Método | Dado recebido | Risco |
-|-------------|--------|---------------|-------|
-| `POST /api/reranker/config` | JSON body | `enabled`, `top_n`, `top_k` | Estado compartilhado sem autenticação |
-| `GET /api/reranker/metrics` | — | — | Exposição de histórico de queries (conteúdo de perguntas) |
+Analysis of the attack surface and the risks introduced by Phase 4 (the reranker).
 
 ---
 
-## LLM10 — Unbounded Consumption ampliado
+## New entry points (Phase 4)
 
-**Risco:** Com reranker ativo, `top_n` determina quantos candidatos o pgvector retorna. Um cliente pode configurar `top_n=50` (máximo da UI), inflando o custo de retrieval e o tempo de inferência do cross-encoder linearmente.
-
-**Mitigação existente:** Validação `top_n > top_k` (retorna 422 se violado). Sem cap máximo absoluto de `top_n`.
-
-**Mitigação recomendada:** Adicionar `MAX_TOP_N = 50` e `MAX_TOP_K = 20` no servidor, independente do que o cliente enviar.
-
-**Status:** ⚠️ Parcialmente mitigado.
+| Entry point | Method | Data received | Risk |
+|-------------|--------|---------------|------|
+| `POST /api/reranker/config` | JSON body | `enabled`, `top_n`, `top_k` | Shared state without authentication |
+| `GET /api/reranker/metrics` | — | — | Exposure of the query history (the text of the questions) |
 
 ---
 
-## Exposição de histórico via `/api/reranker/metrics`
+## LLM10: Unbounded Consumption, widened
 
-**Risco:** `GET /api/reranker/metrics` retorna as últimas 50 queries com seu conteúdo textual (`query` field). Em um ambiente com múltiplos usuários, isso expõe perguntas de outros usuários.
+**Risk:** With the reranker active, `top_n` determines how many candidates pgvector returns. A client can set `top_n=50` (the UI maximum), which inflates the retrieval cost and the cross-encoder inference time linearly.
 
-**Localização:** `src/reranker.py` — `_record_metric()` armazena `query` no ring buffer.
+**Existing mitigation:** `top_n > top_k` validation (returns 422 if violated). No absolute maximum for `top_n`.
 
-**Status:** ⚠️ Aberto — aceito para uso educacional single-tenant. Em multi-usuário, exigiria autenticação no endpoint ou remoção do campo `query` das métricas.
+**Recommended mitigation:** Add `MAX_TOP_N = 50` and `MAX_TOP_K = 20` on the server, regardless of what the client sends.
 
----
-
-## Cross-encoder — modelo de ML não validado
-
-**Risco:** `cross-encoder/ms-marco-MiniLM-L-6-v2` é baixado do Hugging Face na primeira execução. Sem verificação de hash/checksum. Um modelo substituído (supply chain) poderia executar código arbitrário via `sentence_transformers`.
-
-**Status:** ⚠️ Risco de supply chain — aceito para projeto educacional local. Em produção: pinning de versão do modelo + verificação de hash.
+**Status:** ⚠️ Partially mitigated.
 
 ---
 
-## Lazy-load e bloqueio de thread
+## History exposure through `/api/reranker/metrics`
 
-**Risco:** O lazy-load do modelo na primeira query bloqueia o thread executor por ~5s enquanto carrega ~85 MB. Não é um risco de segurança direto, mas pode ser usado para DoS coordenado (forçar recarga do modelo via restart + queries simultâneas).
+**Risk:** `GET /api/reranker/metrics` returns the last 50 queries with their text (the `query` field). In an environment with several users, this exposes other users' questions.
 
-**Status:** ℹ️ Baixo risco — aceito.
+**Location:** `src/reranker.py`: `_record_metric()` stores `query` in the ring buffer.
+
+**Status:** ⚠️ Open: accepted for single-tenant educational use. With several users, it would require authentication on the endpoint or removing the `query` field from the metrics.
 
 ---
 
-## Ausência de autenticação (herdado)
+## Cross-encoder: unvalidated ML model
 
-Os endpoints de configuração do reranker herdam o mesmo modelo sem autenticação do pipeline principal. Ver `specs/2026-04-21-agents/security.md`.
+**Risk:** `cross-encoder/ms-marco-MiniLM-L-6-v2` is downloaded from Hugging Face on the first run. There is no hash/checksum verification. A swapped model (supply chain) could execute arbitrary code through `sentence_transformers`.
 
-**Status:** ⚠️ Aceito — projeto educacional.
+**Status:** ⚠️ Supply-chain risk: accepted for a local educational project. In production: pin the model version and verify the hash.
+
+---
+
+## Lazy-load and thread blocking
+
+**Risk:** The model's lazy-load on the first query blocks the executor thread for ~5s while ~85 MB are loaded. It is not a direct security risk, but it could be used for a coordinated DoS (forcing a model reload through a restart plus simultaneous queries).
+
+**Status:** ℹ️ Low risk: accepted.
+
+---
+
+## No authentication (inherited)
+
+The reranker configuration endpoints inherit the same no-authentication model as the main pipeline. See `specs/2026-04-21-agents/security.md`.
+
+**Status:** ⚠️ Accepted: educational project.

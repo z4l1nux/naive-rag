@@ -1,108 +1,110 @@
-# Requirements — Re-ranking pós-retrieval
+# Requirements: post-retrieval reranking
 
-Decisões de design para a Fase 4. A seção "Spike" será preenchida com os números reais após o Passo 0.
+> **Status:** implemented in Phase 4. Later changes (v0.3.0): the model loads in the background when the reranker is first enabled (`GET /api/reranker/config` reports `available`, `loading`, `loaded` and `error`); the server caps `top_n` at 50 and `top_k` at 20; the metrics no longer keep the question; `sentence-transformers` and PyTorch moved to the optional `rerank` extra (`uv sync --extra rerank`).
 
----
-
-## Contexto e motivação
-
-O retrieval atual retorna `top_k` chunks por **similaridade cosseno entre embeddings** (bi-encoder). Bi-encoders são rápidos mas produzem scores aproximados: o embedding da query e o embedding do chunk são gerados independentemente, sem atenção cruzada entre eles.
-
-Um **cross-encoder** recebe o par `(query, chunk)` concatenado e produz um score de relevância com atenção full sobre os dois textos. É mais lento, mas significativamente mais preciso para discriminar qual chunk responde melhor à pergunta.
-
-O padrão clássico é: bi-encoder busca `top_n` candidatos rápidos → cross-encoder reranqueia para `top_k` finais. `top_n` tipicamente 3–5× maior que `top_k`.
+Design decisions for Phase 4. The "Spike" section will be filled in with the real numbers after Step 0.
 
 ---
 
-## Spike — critérios de decisão
+## Context and motivation
 
-**Ollama foi descartado como backend de reranking.** O Ollama não tem API de rerank nativa. O workaround documentado (gerar embedding de `query + chunk` concatenados e usar heurísticas de magnitude vetorial) não é um cross-encoder real — o próprio autor admite ser uma "simplified approach". Não produz scores de relevância confiáveis.
+The current retrieval returns `top_k` chunks by **cosine similarity between embeddings** (bi-encoder). Bi-encoders are fast but produce approximate scores: the query embedding and the chunk embedding are generated independently, with no cross-attention between them.
 
-As duas candidatas reais são `sentence-transformers` (in-process) e `llama-server /rerank` (HTTP local).
+A **cross-encoder** receives the concatenated `(query, chunk)` pair and produces a relevance score with full attention over both texts. It is slower, but significantly more precise at telling which chunk best answers the question.
 
-A escolha entre elas será guiada por:
-
-| Critério | Peso |
-|----------|------|
-| Latência por par (query, chunk) em CPU | Alto |
-| Sem nova infraestrutura de servidor | Médio |
-| Tamanho de imagem Docker resultante | Médio |
-| Facilidade de troca de modelo | Baixo |
-
-**Threshold de aceitação:** latência total de reranking (para `top_n=10`) abaixo de 2s em CPU para não degradar a experiência de streaming.
-
-> **Decisão:** `sentence-transformers` com `cross-encoder/ms-marco-MiniLM-L-6-v2`.
-> `llama-server /rerank` foi descartado por ser endpoint experimental — requer verificação de versão e download de GGUF adicional, sem vantagem prática para uso educacional local.
-> `sentence-transformers` entrega cross-encoder real em ~5 linhas, modelo de ~85MB, zero servidor extra.
+The classic pattern is: a bi-encoder fetches `top_n` fast candidates → a cross-encoder reranks them down to the final `top_k`. `top_n` is typically 3–5× larger than `top_k`.
 
 ---
 
-## Posição do reranker no pipeline
+## Spike: decision criteria
 
-O reranker se insere entre `find_similar()` e a montagem do contexto em `src/rag.py`. Isso é deliberado:
+**Ollama was ruled out as a reranking backend.** Ollama has no native rerank API. The documented workaround (generate an embedding of the concatenated `query + chunk` and use vector-magnitude heuristics) is not a real cross-encoder, and its own author admits it is a "simplified approach". It does not produce reliable relevance scores.
 
-- Não afeta o banco de dados — nenhuma mudança em schema ou queries
-- Não afeta embeddings — o modelo de embedding continua sendo o mesmo
-- É completamente opcional: `enabled=False` retorna o pipeline original intacto
+The two real candidates are `sentence-transformers` (in-process) and `llama-server /rerank` (local HTTP).
 
-Quando desativado, `top_n` não é usado — a query ao pgvector é feita diretamente com `top_k` (comportamento atual preservado).
+The choice between them will be guided by:
 
----
+| Criterion | Weight |
+|-----------|--------|
+| Latency per (query, chunk) pair on CPU | High |
+| No new server infrastructure | Medium |
+| Resulting Docker image size | Medium |
+| Ease of swapping models | Low |
 
-## Parâmetros `top_n` e `top_k`
+**Acceptance threshold:** total reranking latency (for `top_n=10`) under 2s on CPU, so the streaming experience is not degraded.
 
-- `top_n` (entrada do reranker) — quantos candidatos o pgvector retorna para o cross-encoder avaliar. Padrão: `10`.
-- `top_k` (saída do reranker) — quantos chunks entram no contexto final. Padrão: `3` (mesmo valor atual).
-- Invariante: `top_n > top_k`. A API retorna 422 se violado.
-- Aumentar `top_n` eleva latência do reranker linearmente. Aumentar `top_k` eleva o tamanho do contexto e o custo de geração.
-
----
-
-## Estado em memória
-
-Mesmo padrão de `backend.py` e `turboquant.py`:
-
-- `threading.Lock()` para thread safety
-- Estado resetado ao reiniciar o servidor (comportamento esperado para laboratório)
-- Sem persistência — configuração de sessão de experimento
+> **Decision:** `sentence-transformers` with `cross-encoder/ms-marco-MiniLM-L-6-v2`.
+> `llama-server /rerank` was ruled out because it is an experimental endpoint: it requires a version check and an extra GGUF download, with no practical advantage for local educational use.
+> `sentence-transformers` delivers a real cross-encoder in ~5 lines, with an ~85MB model and no extra server.
 
 ---
 
-## Métricas e evento SSE
+## Reranker position in the pipeline
 
-O evento `{"type": "reranker", ...}` é emitido **após** `sources` no stream SSE. O cliente pode ignorar se não estiver exibindo métricas. Isso mantém retrocompatibilidade com clientes que só consomem `token` e `sources`.
+The reranker sits between `find_similar()` and context assembly in `src/rag.py`. This is deliberate:
 
-Os campos de métricas capturados por inferência:
-- `rank_before` / `rank_after` por doc — para visualizar quanto cada chunk subiu ou desceu
-- `score_cross_encoder` — score bruto do modelo
-- `latency_ms` — tempo total do passo de reranking (todos os pares)
+- It does not affect the database: no change to the schema or the queries
+- It does not affect embeddings: the embedding model stays the same
+- It is completely optional: `enabled=False` returns the original pipeline intact
+
+When disabled, `top_n` is not used. The pgvector query is made directly with `top_k` (current behavior preserved).
 
 ---
 
-## O que não entra neste PR
+## Parameters `top_n` and `top_k`
 
-- **Busca híbrida** (pgvector + tsvector) — backlog, escopo separado
-- **Fine-tuning do cross-encoder** — fora do escopo educacional
-- **Múltiplos modelos de reranker simultâneos** — uma única configuração ativa por vez
-- **Persistência de métricas** — ring buffer em memória (50 registros), sem banco
+- `top_n` (reranker input): how many candidates pgvector returns for the cross-encoder to evaluate. Default: `10`.
+- `top_k` (reranker output): how many chunks go into the final context. Default: `3` (the same value as today).
+- Invariant: `top_n > top_k`. The API returns 422 if it is violated.
+- Raising `top_n` increases reranker latency linearly. Raising `top_k` increases the context size and the generation cost.
+
+---
+
+## In-memory state
+
+Same pattern as `backend.py` and `turboquant.py`:
+
+- `threading.Lock()` for thread safety
+- State is reset when the server restarts (expected behavior for a lab)
+- No persistence: it is the configuration of an experiment session
+
+---
+
+## Metrics and SSE event
+
+The `{"type": "reranker", ...}` event is emitted **after** `sources` in the SSE stream. The client can ignore it if it is not displaying metrics. This keeps backward compatibility with clients that only consume `token` and `sources`.
+
+The metric fields captured per inference:
+- `rank_before` / `rank_after` per doc, to show how far each chunk moved up or down
+- `score_cross_encoder`: the model's raw score
+- `latency_ms`: total time of the reranking step (all pairs)
+
+---
+
+## What is not in this PR
+
+- **Hybrid search** (pgvector + tsvector): backlog, separate scope
+- **Fine-tuning the cross-encoder**: out of the educational scope
+- **Multiple simultaneous reranker models**: a single active configuration at a time
+- **Metrics persistence**: in-memory ring buffer (50 records), no database
 
 ---
 
 ## Non-Functional Requirements
 
-### Segurança
+### Security
 
-| Requisito | Decisão | Status |
-|-----------|---------|--------|
-| Exposição de queries em métricas | `/api/reranker/metrics` retorna campo `query` — aceito para single-tenant educacional | ⚠️ aceito |
-| Cap em top_n | Sem MAX_TOP_N no servidor; UI limita a 50 | ⚠️ aberto |
-| Supply chain do modelo ML | `cross-encoder/ms-marco-MiniLM-L-6-v2` baixado do Hugging Face sem verificação de hash | ⚠️ aceito para educacional |
-| Autenticação nos endpoints de config | Sem autenticação — qualquer cliente pode habilitar/desabilitar o reranker | ⚠️ aceito — deploy local |
+| Requirement | Decision | Status |
+|-------------|----------|--------|
+| Query exposure in metrics | `/api/reranker/metrics` returns the `query` field: accepted for educational single-tenant use | ⚠️ accepted |
+| Cap on top_n | No MAX_TOP_N on the server; the UI limits it to 50 | ⚠️ open |
+| ML model supply chain | `cross-encoder/ms-marco-MiniLM-L-6-v2` is downloaded from Hugging Face without hash verification | ⚠️ accepted for educational use |
+| Authentication on config endpoints | No authentication: any client can enable or disable the reranker | ⚠️ accepted: local deployment |
 
 ### Performance
 
-| Requisito | Decisão |
-|-----------|---------|
-| Lazy-load do modelo | Cross-encoder carregado na primeira query — latência de ~5s apenas no cold start |
-| Inferência em executor | `run_in_executor(None, reranker.rerank, ...)` evita bloquear o event loop |
-| Latência de reranking | Threshold aceito: < 2s para `top_n=10` em CPU (validado em spike: ~400ms) |
+| Requirement | Decision |
+|-------------|----------|
+| Model lazy-load | The cross-encoder is loaded on the first query: ~5s of latency, only on a cold start |
+| Inference in an executor | `run_in_executor(None, reranker.rerank, ...)` avoids blocking the event loop |
+| Reranking latency | Accepted threshold: < 2s for `top_n=10` on CPU (validated in the spike: ~400ms) |

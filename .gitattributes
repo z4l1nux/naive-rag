@@ -1,0 +1,12 @@
+# Check text files out with LF on every platform.  Without this, Windows checkouts get CRLF
+# in files where it breaks things (Dockerfile RUN lines, shell snippets, YAML).
+* text=auto eol=lf
+
+# Never touch binary files.
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.pdf binary
+*.docx binary

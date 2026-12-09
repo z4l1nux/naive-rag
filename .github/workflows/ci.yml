@@ -1,0 +1,114 @@
+name: CI
+
+# Pushes to main, and every pull request.  (Branches that have a PR are covered by the
+# `pull_request` event, so listing them under `push` too would run everything twice.)
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - "**"
+
+# Read-only token: nothing here needs to write to the repository.
+permissions:
+  contents: read
+
+# A newer push to the same branch cancels the run that is still going.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    name: Lint (ruff)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+
+      - name: Install dependencies
+        run: uv sync --frozen
+
+      - name: Lint
+        run: uv run ruff check src tests
+
+      - name: Check formatting
+        run: uv run ruff format --check src tests
+
+  test:
+    name: Tests (Python ${{ matrix.python }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.12", "3.13"]
+
+    # The integration tests run against a real PostgreSQL with pgvector.  Ollama is not
+    # needed: the suite ships an in-process fake (tests/fake_ollama.py).
+    services:
+      postgres:
+        image: pgvector/pgvector:pg17
+        env:
+          POSTGRES_DB: ragdb
+          POSTGRES_USER: raguser
+          POSTGRES_PASSWORD: ragpass
+        ports:
+          - 5433:5432
+        options: >-
+          --health-cmd "pg_isready -U raguser -d ragdb"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      TEST_DATABASE_URL: postgres://raguser:ragpass@127.0.0.1:5433/ragdb
+
+    steps:
+      - name: Check out code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up uv and Python ${{ matrix.python }}
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: ${{ matrix.python }}
+          enable-cache: true
+
+      # No `--extra rerank`: the suite fakes the cross-encoder, so PyTorch is not downloaded.
+      - name: Install dependencies
+        run: uv sync --frozen
+
+      - name: Run tests
+        run: uv run pytest -q
+
+  docker:
+    name: Docker build and smoke test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # Builds the image exactly as a user would (this also proves that uv.lock resolves
+      # on Linux, where PyTorch comes from the CPU index) and waits for the healthchecks.
+      - name: Build and start the stack
+        run: docker compose up -d --build --wait --wait-timeout 300
+
+      # No Ollama in CI, so the status is "degraded", but the database must be reachable.
+      - name: Smoke test
+        run: |
+          curl -fsS http://127.0.0.1:3001/api/health | tee health.json
+          python3 -c "import json; h = json.load(open('health.json')); assert h['database']['ok'], h"
+          curl -fsS http://127.0.0.1:3001/ | grep -q "<title>"
+
+      - name: Show logs on failure
+        if: failure()
+        run: docker compose logs --no-color
+
+      - name: Tear down
+        if: always()
+        run: docker compose down -v

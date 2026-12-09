@@ -1,0 +1,30 @@
+# Keeps dependencies and the pinned GitHub Actions (referenced by commit SHA) current.
+# Updates arrive as grouped pull requests, and CI runs on each of them.
+version: 2
+
+updates:
+  - package-ecosystem: "uv"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    groups:
+      python-dependencies:
+        patterns: ["*"]
+
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    groups:
+      github-actions:
+        patterns: ["*"]
+
+  - package-ecosystem: "docker"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    ignore:
+      # The Python version is a deliberate choice (requires-python, CI matrix, the
+      # PyTorch wheels), not something to bump automatically.
+      - dependency-name: "python"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]

@@ -1,9 +1,13 @@
 <!DOCTYPE html>
-<html lang="pt-BR">
+<html lang="en">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>RAG — Base de Conhecimento</title>
+    <title>RAG — Knowledge Base</title>
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%232f81f7'/%3E%3Ctext x='16' y='22' font-family='sans-serif' font-size='15' font-weight='700' text-anchor='middle' fill='white'%3ERAG%3C/text%3E%3C/svg%3E"
+    />
     <link rel="stylesheet" href="style.css" />
   </head>
   <body>
@@ -12,14 +16,14 @@
         <header class="sidebar-header">
           <div class="logo">
             <span class="logo-mark">RAG</span>
-            <span class="logo-sub">Base de Conhecimento</span>
+            <span class="logo-sub">Knowledge Base</span>
           </div>
         </header>
 
         <!-- Tabs -->
         <div class="tabs">
-          <button class="tab tab--active" data-tab="text">Texto</button>
-          <button class="tab" data-tab="file">Arquivo</button>
+          <button class="tab tab--active" data-tab="text">Text</button>
+          <button class="tab" data-tab="file">File</button>
         </div>
 
         <!-- Tab: manual text -->
@@ -28,11 +32,12 @@
             <textarea
               id="doc-content"
               class="textarea"
-              placeholder="Cole ou escreva o conteudo do documento..."
+              placeholder="Paste or write the document content..."
               rows="6"
+              aria-label="Document content"
             ></textarea>
             <button type="submit" class="btn btn-primary" id="add-btn">
-              <span class="btn-label">Adicionar</span>
+              <span class="btn-label">Add</span>
               <span class="btn-spinner hidden"></span>
             </button>
           </form>
@@ -44,15 +49,13 @@
             <label class="file-drop" id="file-drop">
               <input type="file" id="file-input" accept=".pdf,.docx,.md,.txt" hidden />
               <span class="file-drop-icon">+</span>
-              <span class="file-drop-label" id="file-drop-label">
-                Clique ou arraste um arquivo
-              </span>
-              <span class="file-drop-hint">PDF, DOCX, MD, TXT — ate 20 MB</span>
+              <span class="file-drop-label" id="file-drop-label">Click or drop a file</span>
+              <span class="file-drop-hint">PDF, DOCX, MD, TXT — up to 20 MB</span>
             </label>
 
             <div class="chunk-options">
               <label class="chunk-label">
-                Tamanho do chunk
+                Chunk size
                 <input type="number" id="chunk-size" class="chunk-input" value="1000" min="200" max="4000" step="100" />
               </label>
               <label class="chunk-label">
@@ -62,7 +65,7 @@
             </div>
 
             <button type="submit" class="btn btn-primary" id="upload-btn" disabled>
-              <span class="btn-label">Importar</span>
+              <span class="btn-label">Import</span>
               <span class="btn-spinner hidden"></span>
             </button>
           </form>
@@ -73,21 +76,24 @@
         <!-- Knowledge base list -->
         <section class="sidebar-section sidebar-section--grow">
           <h2 class="section-title">
-            Base de conhecimento
+            Knowledge base
             <span id="doc-count" class="badge">0</span>
           </h2>
 
           <ul id="doc-list" class="doc-list"></ul>
-          <p id="doc-empty" class="empty-state">Nenhum conteudo na base ainda.</p>
+          <p id="doc-empty" class="empty-state">Nothing in the knowledge base yet.</p>
         </section>
       </aside>
 
       <main class="chat">
+        <!-- Shown when Ollama is unreachable, a model is missing or the database is down -->
+        <div class="status-banner hidden" id="status-banner" role="status"></div>
+
         <div class="chat-messages" id="messages">
           <div class="welcome">
-            <p class="welcome-title">Pronto para responder</p>
+            <p class="welcome-title">Ready to answer</p>
             <p class="welcome-sub">
-              Adicione documentos ou importe arquivos ao lado e faca perguntas sobre eles.
+              Add documents or import files on the left, then ask questions about them.
             </p>
           </div>
         </div>
@@ -105,47 +111,48 @@
           </button>
           <div class="rr-body hidden" id="rr-body">
             <div class="rr-controls">
-              <button class="rr-toggle-btn" id="rr-toggle-btn" type="button">Desabilitado</button>
+              <button class="rr-toggle-btn" id="rr-toggle-btn" type="button">Disabled</button>
               <label class="rr-input-label">top-N
                 <input type="number" id="rr-top-n" class="rr-input" value="10" min="2" max="50" step="1" />
               </label>
               <label class="rr-input-label">top-K
                 <input type="number" id="rr-top-k" class="rr-input" value="3" min="1" max="20" step="1" />
               </label>
-              <button class="rr-apply-btn" id="rr-apply-btn" type="button">Aplicar</button>
-              <span class="rr-saving hidden" id="rr-saving">salvando…</span>
+              <button class="rr-apply-btn" id="rr-apply-btn" type="button">Apply</button>
+              <span class="rr-saving hidden" id="rr-saving">saving…</span>
+              <span class="rr-error hidden" id="rr-error"></span>
             </div>
             <div class="rr-cards hidden" id="rr-cards">
               <div class="rr-card rr-card--teal">
-                <div class="rr-card-label">⏱ LATÊNCIA</div>
+                <div class="rr-card-label">⏱ LATENCY</div>
                 <div class="rr-card-value" id="rr-val-latency">—</div>
                 <div class="rr-card-sub" id="rr-sub-latency"></div>
               </div>
               <div class="rr-card rr-card--blue">
-                <div class="rr-card-label">⇉ CANDIDATOS</div>
+                <div class="rr-card-label">⇉ CANDIDATES</div>
                 <div class="rr-card-value" id="rr-val-candidates">—</div>
                 <div class="rr-card-sub" id="rr-sub-candidates"></div>
               </div>
               <div class="rr-card rr-card--green">
-                <div class="rr-card-label">↑ MELHORIA</div>
+                <div class="rr-card-label">↑ IMPROVEMENT</div>
                 <div class="rr-card-value" id="rr-val-improvement">—</div>
                 <div class="rr-card-sub" id="rr-sub-improvement"></div>
               </div>
             </div>
             <div class="rr-model-info">
-              <span class="rr-model-label">MODELO</span>
-              <span class="rr-model-name">cross-encoder/ms-marco-MiniLM-L-6-v2</span>
-              <span class="rr-model-note">lazy-load no primeiro uso · ~85 MB</span>
+              <span class="rr-model-label">MODEL</span>
+              <span class="rr-model-name" id="rr-model-name">cross-encoder/ms-marco-MiniLM-L-6-v2</span>
+              <span class="rr-model-note" id="rr-model-note">downloaded when first enabled · ~85 MB</span>
             </div>
           </div>
         </div>
 
-        <!-- TurboQuant KV Cache Panel -->
+        <!-- KV Cache Lab Panel -->
         <div class="tq-panel" id="tq-panel">
           <button class="tq-header" id="tq-header-btn" type="button">
             <span class="tq-header-left">
               <span class="tq-icon">⚡</span>
-              <span class="tq-title">TURBOQUANT KV CACHE</span>
+              <span class="tq-title">KV CACHE LAB</span>
               <span class="tq-badge" id="tq-badge">OFF</span>
               <span class="tq-last-hint" id="tq-last-hint"></span>
             </span>
@@ -157,29 +164,38 @@
               <span class="tq-backend-label">BACKEND</span>
               <button class="tq-backend-btn tq-backend-btn--active" id="backend-ollama" type="button">Ollama</button>
               <button class="tq-backend-btn" id="backend-llamacpp" type="button">llama.cpp</button>
-              <span class="tq-backend-note" id="backend-note">embeddings sempre via Ollama</span>
+              <span class="tq-backend-note" id="backend-note">embeddings always via Ollama</span>
             </div>
             <!-- llama.cpp info banner -->
             <div class="tq-llamacpp-info hidden" id="llamacpp-info">
               <span class="tq-llamacpp-icon">⚙</span>
-              <span>KV Cache quantization real — configurada no startup do servidor via <code>--cache-type-k q4_0 --cache-type-v q4_0</code></span>
+              <span>Real KV-cache quantization, set when the server starts: <code>--cache-type-k q4_0 --cache-type-v q4_0</code></span>
+            </div>
+            <!-- What this panel does and does not do -->
+            <div class="tq-honesty">
+              <strong>What this panel measures.</strong> The profiles only change
+              <code>num_ctx</code> / <code>num_batch</code> on each Ollama request; they do
+              <strong>not</strong> quantize the KV cache. Memory figures are formula-based
+              <em>estimates</em>. Real quantization is a server setting
+              (<code>OLLAMA_KV_CACHE_TYPE</code>, or llama-server's
+              <code>--cache-type-k/v</code>) — see docs/turboquant.md.
             </div>
             <!-- Controls -->
             <div class="tq-controls">
-              <button class="tq-toggle-btn" id="tq-toggle-btn" type="button">Desabilitado</button>
-              <button class="tq-mode-btn" id="tq-mode-standard" data-mode="standard" type="button">Standard (8-bit)</button>
-              <button class="tq-mode-btn" id="tq-mode-aggressive" data-mode="aggressive" type="button">TurboQuant (3-bit)</button>
-              <span class="tq-saving hidden" id="tq-saving">salvando…</span>
+              <button class="tq-toggle-btn" id="tq-toggle-btn" type="button">Disabled</button>
+              <button class="tq-mode-btn" id="tq-mode-standard" data-mode="standard" type="button" title="Ollama options: num_ctx=4096, num_batch=256">Profile A · ctx 4096 / batch 256</button>
+              <button class="tq-mode-btn" id="tq-mode-aggressive" data-mode="aggressive" type="button" title="Ollama options: num_ctx=4096, num_batch=512">Profile B · ctx 4096 / batch 512</button>
+              <span class="tq-saving hidden" id="tq-saving">saving…</span>
             </div>
             <!-- Metric cards -->
             <div class="tq-cards hidden" id="tq-cards">
               <div class="tq-card tq-card--cyan">
-                <div class="tq-card-label">⏱ LATÊNCIA TOTAL</div>
+                <div class="tq-card-label">⏱ TOTAL LATENCY</div>
                 <div class="tq-card-value" id="tq-val-latency">—</div>
                 <div class="tq-card-sub" id="tq-sub-latency"></div>
               </div>
               <div class="tq-card tq-card--green">
-                <div class="tq-card-label">↑ TOKENS/SEG</div>
+                <div class="tq-card-label">↑ TOKENS/SEC</div>
                 <div class="tq-card-value" id="tq-val-tps">—</div>
                 <div class="tq-card-sub" id="tq-sub-tps"></div>
               </div>
@@ -189,38 +205,40 @@
                 <div class="tq-card-sub" id="tq-sub-prompt"></div>
               </div>
               <div class="tq-card tq-card--purple">
-                <div class="tq-card-label">💾 KV MEMORY</div>
+                <div class="tq-card-label">💾 KV MEMORY (est.)</div>
                 <div class="tq-card-value" id="tq-val-mem">—</div>
                 <div class="tq-card-sub" id="tq-sub-mem"></div>
               </div>
             </div>
             <!-- Comparison charts -->
             <div class="tq-section-title" id="tq-chart-title" style="display:none">
-              COMPARAÇÃO DE MODOS — <span id="tq-inference-count">0</span> inferência(s)
+              PROFILE COMPARISON — <span id="tq-inference-count">0</span> inference(s)
             </div>
             <div class="tq-charts hidden" id="tq-charts">
               <div class="tq-chart-wrap">
-                <div class="tq-chart-label">Latência média (ms) — menor é melhor</div>
+                <div class="tq-chart-label">Average latency (ms) — lower is better</div>
                 <div class="tq-bar-chart" id="tq-chart-latency"></div>
               </div>
               <div class="tq-chart-wrap">
-                <div class="tq-chart-label">Tokens/seg médio — maior é melhor</div>
+                <div class="tq-chart-label">Average tokens/sec — higher is better</div>
                 <div class="tq-bar-chart" id="tq-chart-tps"></div>
               </div>
               <div class="tq-chart-wrap">
-                <div class="tq-chart-label">Memória KV usada vs FP16 (%) — menor é melhor</div>
+                <div class="tq-chart-label">What-if: KV size of the last request (MB)</div>
                 <div class="tq-bar-chart" id="tq-chart-mem"></div>
               </div>
             </div>
             <!-- Formula explainer -->
             <div class="tq-formula">
-              <div class="tq-formula-title">Fórmula KV Cache (Gemma 3 12B)</div>
-              <div class="tq-formula-eq">tokens × 2 × 2048 (hidden) × 48 (layers) × bytes/valor</div>
+              <div class="tq-formula-title">KV cache estimate (defaults: Gemma 3 12B)</div>
+              <div class="tq-formula-eq">tokens × 2 (K and V) × 2048 (hidden) × 48 (layers) × bytes/value</div>
               <div class="tq-formula-modes">
-                <span class="tq-fp16">FP16 <b>2.0 B/val</b></span>
-                <span class="tq-8bit">8-bit <b>1.0 B/val (−50%)</b></span>
-                <span class="tq-3bit">3-bit <b>0.375 B/val (−73%)</b></span>
+                <span class="tq-fp16">FP16 <b>2.0 B/value</b></span>
+                <span class="tq-8bit">Q8_0 <b>1.0625 B (−47%)</b></span>
+                <span class="tq-q4">Q4_0 <b>0.5625 B (−72%)</b></span>
+                <span class="tq-3bit">3.5-bit* <b>0.4375 B (−78%)</b></span>
               </div>
+              <div class="tq-formula-eq">* the rate at which the TurboQuant paper (ICLR 2026) reports quality-neutral results — what-if only, not runnable here.</div>
             </div>
           </div>
         </div>
@@ -230,10 +248,11 @@
             type="text"
             id="query-input"
             class="chat-input"
-            placeholder="Faca uma pergunta sobre os documentos..."
+            placeholder="Ask a question about your documents..."
             autocomplete="off"
+            aria-label="Question"
           />
-          <button type="submit" class="btn btn-send" id="send-btn">Enviar</button>
+          <button type="submit" class="btn btn-send" id="send-btn">Send</button>
         </form>
       </main>
     </div>

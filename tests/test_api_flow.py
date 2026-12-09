@@ -1,5 +1,6 @@
 """End-to-end through the real app: HTTP -> chunk -> embed -> pgvector -> retrieve -> stream."""
 
+import asyncio
 import math
 
 import pytest
@@ -89,6 +90,35 @@ class TestUpload:
     async def test_path_components_are_stripped_from_file_names(self, client, db_ready, name):
         assert (await upload(client, name=name)).json()["source"] == "evil.txt"
 
+    async def test_nul_characters_do_not_break_the_import(self, client, db_ready):
+        """PostgreSQL refuses NUL in text; PDF extractors emit it.  It used to be a 500."""
+        content = b"Vector\x00 search with pgvector is fast.\x00 " * 20
+        response = await upload(client, content=content)
+
+        assert response.status_code == 200
+        stored = db_ready.execute("SELECT content FROM documents").fetchall()
+        assert stored and all("\x00" not in row["content"] for row in stored)
+
+    async def test_a_long_file_name_keeps_its_extension_and_can_be_listed_and_deleted(
+        self, client, db_ready
+    ):
+        name = "x" * 400 + ".txt"
+        source = (await upload(client, name=name)).json()["source"]
+
+        assert len(source) == 255 and source.endswith(".txt")
+        assert [f["source_file"] for f in (await client.get("/api/documents/files")).json()] == [
+            source
+        ]
+        assert (await client.delete(f"/api/documents/files/{source}")).status_code == 200
+
+    async def test_the_same_file_uploaded_twice_at_once_is_stored_once(self, client, db_ready):
+        first, second = await asyncio.gather(upload(client), upload(client))
+        assert first.status_code == second.status_code == 200
+        files = (await client.get("/api/documents/files")).json()
+        assert [(f["source_file"], f["chunk_count"]) for f in files] == [
+            ("notes.txt", first.json()["chunks"])
+        ]
+
     async def test_pdf_and_docx(self, client, db_ready):
         pdf = await upload(client, "paper.pdf", make_pdf("Vector search with pgvector is fast"))
         docx = await upload(
@@ -120,10 +150,30 @@ class TestDocuments:
         assert (await client.delete(f"/api/documents/{doc['id']}")).status_code == 204
         assert (await client.get("/api/documents")).json() == []
 
+    async def test_nul_characters_are_stripped(self, client, db_ready):
+        raw = '{"content": "before\\u0000 middle after"}'  # a JSON escape, as a client sends it
+        created = await client.post(
+            "/api/documents", content=raw, headers={"content-type": "application/json"}
+        )
+        assert created.status_code == 201
+        assert created.json()["content"] == "before middle after"
+
     async def test_deleting_a_missing_document(self, client, db_ready):
         response = await client.delete("/api/documents/9999")
         assert response.status_code == 404
         assert response.json() == {"detail": "Document not found."}
+
+    async def test_a_chunk_of_an_imported_file_is_not_a_document(self, client, db_ready):
+        """GET /api/documents lists free text only, so DELETE must not reach file chunks either:
+        a file is removed as a whole, through its own route."""
+        chunks = (await upload(client)).json()["chunks"]
+        chunk_id = db_ready.execute("SELECT id FROM documents LIMIT 1").fetchone()["id"]
+
+        response = await client.delete(f"/api/documents/{chunk_id}")
+
+        assert response.status_code == 404
+        files = (await client.get("/api/documents/files")).json()
+        assert [f["chunk_count"] for f in files] == [chunks]
 
     async def test_delete_a_file_and_all_its_chunks(self, client, db_ready):
         chunks = (await upload(client)).json()["chunks"]
@@ -153,6 +203,17 @@ class TestQuery:
         assert len(sources) == 2
         assert "HNSW" in sources[0]["content"]
         assert sources[0]["similarity"] > sources[1]["similarity"]
+
+    async def test_a_question_with_a_nul_character_is_still_answered(self, client, db_ready):
+        await upload(client)
+        raw = '{"question": "what is\\u0000 hnsw?"}'
+        response = await client.post(
+            "/api/query", content=raw, headers={"content-type": "application/json"}
+        )
+        events = parse_sse(response.text)
+        assert response.status_code == 200
+        assert all(e["type"] != "error" for e in events)
+        assert embed_calls()[-1]["body"]["input"] == ["what is hnsw?"]
 
     async def test_sources_name_the_file_they_came_from(self, client, db_ready):
         await upload(client)

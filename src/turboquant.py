@@ -95,9 +95,19 @@ def set_config(enabled: bool, mode: str) -> dict:
 
 def get_options() -> dict:
     """Ollama ``options`` for the active profile; empty when the lab is off."""
+    return snapshot()[1]
+
+
+def snapshot() -> tuple[str, dict]:
+    """
+    The active profile's name and its Ollama ``options``, read together.
+
+    A question takes this once, so the metric it produces is filed under the profile that was
+    really applied even if the UI switches profile while it is being answered.
+    """
     with _lock:
         mode = _state["mode"]
-    return dict(PROFILES[mode])
+    return mode, dict(PROFILES[mode])
 
 
 def record_metric(ollama_data: dict, mode_snapshot: str) -> dict:

@@ -91,10 +91,10 @@ class TestRerank:
 
 
 class TestConfig:
-    def test_candidate_pool_size_depends_on_enabled(self):
-        assert reranker.get_top_n(fallback=3) == 3
+    def test_plan_is_one_consistent_reading_of_the_settings(self):
+        assert reranker.get_plan() == reranker.Plan(enabled=False, top_n=10, top_k=3)
         reranker.set_config(True, 12, 4)
-        assert reranker.get_top_n(fallback=3) == 12
+        assert reranker.get_plan() == reranker.Plan(enabled=True, top_n=12, top_k=4)
 
     def test_config_reports_model_status(self, model):
         cfg = reranker.set_config(True, 10, 3)
@@ -102,6 +102,24 @@ class TestConfig:
         assert cfg["loaded"] is True
         assert cfg["loading"] is False
         assert cfg["model"] == "cross-encoder/ms-marco-MiniLM-L-6-v2"
+
+
+class TestPlan:
+    """A question keeps the settings it started with, even if the UI changes them half-way."""
+
+    def test_the_plan_given_wins_over_the_live_settings(self, model):
+        reranker.set_config(False, 10, 3)  # live settings say: reranking off
+        plan = reranker.Plan(enabled=True, top_n=3, top_k=1)
+
+        docs, record = reranker.rerank_with_record(QUERY, DOCS, plan)
+
+        assert [d["id"] for d in docs] == [3]
+        assert record is not None
+
+    def test_a_disabled_plan_skips_the_model_even_if_the_settings_were_switched_on(self, model):
+        enable()
+        plan = reranker.Plan(enabled=False, top_n=3, top_k=2)
+        assert reranker.rerank_with_record(QUERY, DOCS, plan) == (DOCS, None)
 
 
 class TestOptionalDependency:
@@ -147,6 +165,82 @@ class TestLoading:
         assert reranker.get_config()["loaded"] is True
         assert len(fake_library) == 1
 
+    def test_loading_is_visible_the_instant_warmup_returns(self, fake_library):
+        """The UI asks for the status right after switching reranking on; it used to see
+        `loading: false` for a moment and so never showed (or polled for) the download."""
+        # Hold the loader back: the background thread cannot even begin, so only warmup() itself
+        # can be the reason `loading` is already true.
+        with reranker._model_lock:
+            reranker.warmup()
+            assert reranker.get_config()["loading"] is True
+
+        deadline = time.time() + 3
+        while (reranker.get_config()["loading"] or not reranker.get_config()["loaded"]) and (
+            time.time() < deadline
+        ):
+            time.sleep(0.02)
+        assert reranker.get_config()["loaded"] is True
+        assert reranker.get_config()["loading"] is False
+
     def test_warmup_is_a_noop_once_loaded(self, model, monkeypatch):
         monkeypatch.setattr(reranker, "_load_model", lambda: pytest.fail("already loaded"))
         reranker.warmup()
+
+
+class TestLoadFailure:
+    """The model cannot be downloaded (offline, bad name): say so once, clearly, and stop trying."""
+
+    @pytest.fixture
+    def broken_library(self, monkeypatch):
+        attempts = []
+        state = {"fail": True}
+
+        class Flaky(FakeCrossEncoder):
+            def __init__(self, name):
+                attempts.append(name)
+                if state["fail"]:
+                    raise OSError("cannot reach https://hf.example/?token=abc123 from /srv/secret")
+
+        module = types.ModuleType("sentence_transformers")
+        module.CrossEncoder = Flaky
+        monkeypatch.setitem(sys.modules, "sentence_transformers", module)
+        monkeypatch.setattr(reranker, "_model", None)
+        monkeypatch.setattr(reranker, "_load_error", None)
+        monkeypatch.setattr(reranker, "is_available", lambda: True)
+        return attempts, state
+
+    def test_the_failure_is_a_clear_error_without_the_raw_exception_text(self, broken_library):
+        with pytest.raises(reranker.RerankerUnavailable) as caught:
+            reranker._load_model()
+
+        message = str(caught.value)
+        assert "cross-encoder/ms-marco-MiniLM-L-6-v2" in message and "OSError" in message
+        assert "abc123" not in message and "/srv/secret" not in message
+
+    def test_the_ui_gets_the_same_sanitised_message(self, broken_library):
+        with pytest.raises(reranker.RerankerUnavailable):
+            reranker._load_model()
+        error = reranker.get_config()["error"]
+        assert "OSError" in error and "abc123" not in error
+
+    def test_later_questions_fail_fast_instead_of_downloading_again(self, broken_library):
+        attempts, _ = broken_library
+        for _ in range(3):
+            with pytest.raises(reranker.RerankerUnavailable):
+                reranker._load_model()
+        assert len(attempts) == 1
+
+    def test_switching_it_on_again_retries(self, broken_library):
+        attempts, state = broken_library
+        with pytest.raises(reranker.RerankerUnavailable):
+            reranker._load_model()
+
+        state["fail"] = False  # the network is back
+        reranker.warmup()
+        deadline = time.time() + 3
+        while reranker.get_config()["loaded"] is False and time.time() < deadline:
+            time.sleep(0.02)
+
+        assert reranker.get_config()["loaded"] is True
+        assert reranker.get_config()["error"] is None
+        assert len(attempts) == 2

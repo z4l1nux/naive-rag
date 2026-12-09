@@ -6,13 +6,19 @@ import io
 import logging
 import zipfile
 
+from .textutil import clean_text
+
 log = logging.getLogger(__name__)
 
 SUPPORTED_EXTENSIONS = {"pdf", "docx", "md", "txt"}
 
-# A .docx is a zip.  A few KB can expand to gigabytes ("zip bomb"), so refuse files
-# whose declared uncompressed size is unreasonable before handing them to a parser.
-MAX_UNCOMPRESSED_BYTES = 200 * 1024 * 1024
+# A .docx is a zip of XML files.  A few KB can expand to gigabytes ("zip bomb"), and a modest
+# amount of XML can still become gigabytes of memory once it is parsed into a tree ("XML bomb":
+# millions of tiny elements).  Both are checked before the file reaches the parser.
+MAX_UNCOMPRESSED_BYTES = 100 * 1024 * 1024  # everything in the archive, images included
+MAX_XML_TAGS = 1_000_000  # a 1,000-page Word document has roughly a quarter of that
+MAX_ZIP_ENTRIES = 5_000  # a real document has a few dozen
+_TOO_BIG = "The document expands to an unreasonable size and was rejected."
 
 
 class ParseError(ValueError):
@@ -38,13 +44,16 @@ def extract_text(data: bytes, filename: str) -> str:
     ext = _extension(filename)
 
     if ext == "pdf":
-        return _extract_pdf(data)
-    if ext == "docx":
-        return _extract_docx(data)
-    if ext in ("md", "txt"):
-        return _extract_plain(data)
+        text = _extract_pdf(data)
+    elif ext == "docx":
+        text = _extract_docx(data)
+    elif ext in ("md", "txt"):
+        text = _extract_plain(data)
+    else:
+        raise ValueError(f"Unsupported file type: .{ext}")
 
-    raise ValueError(f"Unsupported file type: .{ext}")
+    # PDF extractors in particular emit NUL characters, which PostgreSQL refuses to store.
+    return clean_text(text)
 
 
 def _extract_plain(data: bytes) -> str:
@@ -74,19 +83,39 @@ def _extract_pdf(data: bytes) -> str:
     return "\n\n".join(p for p in pages if p.strip())
 
 
+def _check_docx_budget(data: bytes) -> None:
+    """Refuse a .docx that would be too big once unpacked and parsed.  Raises ``ParseError``."""
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            members = archive.infolist()
+            if len(members) > MAX_ZIP_ENTRIES:
+                raise ParseError("The .docx archive contains too many files.")
+            # The sizes in the zip directory are what the reader will honour: it stops at them.
+            if sum(m.file_size for m in members) > MAX_UNCOMPRESSED_BYTES:
+                raise ParseError(_TOO_BIG)
+
+            tags = 0
+            for member in members:
+                if not member.filename.lower().endswith((".xml", ".rels")):
+                    continue
+                with archive.open(member) as stream:
+                    while block := stream.read(1024 * 1024):
+                        tags += block.count(b"<")
+                        if tags > MAX_XML_TAGS:
+                            raise ParseError(_TOO_BIG)
+    except ParseError:
+        raise
+    except Exception as exc:  # BadZipFile, an encrypted member, a corrupt stream...
+        raise ParseError("The file is not a valid .docx document.") from exc
+
+
 def _extract_docx(data: bytes) -> str:
     from docx import Document
     from docx.oxml.ns import qn
     from docx.table import Table
     from docx.text.paragraph import Paragraph
 
-    try:
-        with zipfile.ZipFile(io.BytesIO(data)) as archive:
-            declared = sum(info.file_size for info in archive.infolist())
-    except zipfile.BadZipFile as exc:
-        raise ParseError("The file is not a valid .docx document.") from exc
-    if declared > MAX_UNCOMPRESSED_BYTES:
-        raise ParseError("The document expands to an unreasonable size and was rejected.")
+    _check_docx_budget(data)
 
     try:
         doc = Document(io.BytesIO(data))

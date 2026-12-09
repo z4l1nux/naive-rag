@@ -46,6 +46,10 @@ EMBED_QUERY_PREFIX: str = os.getenv("EMBED_QUERY_PREFIX", "")
 EMBED_DOCUMENT_PREFIX: str = os.getenv("EMBED_DOCUMENT_PREFIX", "")
 EMBED_BATCH_SIZE: int = max(1, _int("EMBED_BATCH_SIZE", 32))
 
+# How long to wait for Ollama / llama.cpp before giving up (seconds, between two network reads:
+# a model that is still loading counts as waiting).  Connecting is always capped at 5 s.
+BACKEND_TIMEOUT_SECONDS: int = max(5, _int("BACKEND_TIMEOUT_SECONDS", 300))
+
 # ── Reranking (optional extra: `uv sync --extra rerank`) ─────────────────────
 RERANK_MODEL: str = os.getenv("RERANK_MODEL", "cross-encoder/ms-marco-MiniLM-L-6-v2")
 
@@ -65,5 +69,12 @@ MAX_FILE_SIZE: int = _int("MAX_FILE_SIZE_MB", 20) * 1024 * 1024
 MAX_CHUNKS_PER_FILE: int = _int("MAX_CHUNKS_PER_FILE", 5000)
 MAX_DOCUMENT_CHARS: int = _int("MAX_DOCUMENT_CHARS", 8000)  # ~2k tokens: one embedding
 MAX_QUESTION_CHARS: int = _int("MAX_QUESTION_CHARS", 4000)
+# Upper bound for the retrieved text put in one prompt (~3k tokens, which fits the 4,096-token
+# window Ollama uses by default).  More chunks than fit are dropped, lowest-ranked first, instead
+# of silently overflowing the model's context window.  Raise it if your model runs with more.
+MAX_CONTEXT_CHARS: int = _int("MAX_CONTEXT_CHARS", 12000)
 MAX_TOP_K: int = 20
 MAX_RERANK_TOP_N: int = 50
+
+# ── Server ───────────────────────────────────────────────────────────────────
+LOG_LEVEL: str = os.getenv("LOG_LEVEL", "INFO").upper()

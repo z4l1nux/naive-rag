@@ -13,11 +13,13 @@ State is in-memory and process-wide; it resets when the app restarts.
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
 import logging
 import threading
 import time
 from collections import deque
+from typing import NamedTuple
 
 from . import config
 
@@ -25,7 +27,15 @@ log = logging.getLogger(__name__)
 
 
 class RerankerUnavailable(RuntimeError):
-    """The optional reranking dependencies are not installed."""
+    """Reranking cannot run: the optional dependencies are missing or the model failed to load."""
+
+
+class Plan(NamedTuple):
+    """The reranker settings as they were at one instant, so one question sees one version."""
+
+    enabled: bool
+    top_n: int  # candidates to fetch from pgvector
+    top_k: int  # candidates that survive the cross-encoder
 
 
 _lock = threading.Lock()
@@ -51,30 +61,51 @@ def _load_model():
                 raise RerankerUnavailable(
                     "Reranking needs the optional dependencies: uv sync --extra rerank"
                 )
+            if _load_error is not None:
+                # It failed before (offline, bad model name...): say so at once instead of trying
+                # a download again on every single question.  warmup() clears this to retry.
+                raise RerankerUnavailable(_load_error)
             _loading = True
             try:
                 from sentence_transformers import CrossEncoder
 
                 _model = CrossEncoder(config.RERANK_MODEL)
-                _load_error = None
             except Exception as exc:
-                _load_error = f"{type(exc).__name__}: {exc}"
-                raise
+                # The raw exception can carry file paths or URLs: log it, show only its type.
+                log.exception("Could not load the reranker model %s", config.RERANK_MODEL)
+                _load_error = (
+                    f"The reranking model '{config.RERANK_MODEL}' could not be loaded "
+                    f"({type(exc).__name__}). Check the network connection and the server logs, "
+                    "then switch reranking off and on again to retry."
+                )
+                raise RerankerUnavailable(_load_error) from exc
             finally:
                 _loading = False
     return _model
 
 
 def warmup() -> None:
-    """Load the model in the background so the first query does not wait for it."""
+    """
+    Load the model in the background so the first query does not wait for it.
+
+    Also the way to retry after a failed load: switching reranking on calls this again.
+    ``loading`` is true from the moment this returns, so a status request that follows at once
+    (the UI's) already sees it.
+    """
+    global _load_error, _loading
 
     def _run() -> None:
+        global _loading
         try:
-            _load_model()
-        except Exception:
-            log.exception("Could not load the reranker model")
+            # A failure is already logged, and kept in _load_error for the UI to show.
+            with contextlib.suppress(RerankerUnavailable):
+                _load_model()
+        finally:
+            _loading = False
 
     if is_available() and _model is None and not _loading:
+        _load_error = None
+        _loading = True
         threading.Thread(target=_run, name="reranker-warmup", daemon=True).start()
 
 
@@ -102,13 +133,14 @@ def set_config(enabled: bool, top_n: int, top_k: int) -> dict:
     return get_config()
 
 
-def get_top_n(fallback: int = 3) -> int:
+def get_plan() -> Plan:
     """
-    How many candidates to fetch from pgvector: ``top_n`` when reranking (a wider net for
-    the cross-encoder to choose from), otherwise the caller's own ``top_k``.
+    Read the settings once.  A question uses one plan from retrieval to reranking, even if the
+    UI changes the settings half-way (otherwise it could fetch 3 candidates and be asked to
+    pick the best 10 of them, or fetch 10 and skip the cross-encoder).
     """
     with _lock:
-        return _state["top_n"] if _state["enabled"] else fallback
+        return Plan(_state["enabled"], _state["top_n"], _state["top_k"])
 
 
 def is_enabled() -> bool:
@@ -116,19 +148,21 @@ def is_enabled() -> bool:
         return _state["enabled"]
 
 
-def rerank_with_record(query: str, docs: list[dict]) -> tuple[list[dict], dict | None]:
+def rerank_with_record(
+    query: str, docs: list[dict], plan: Plan | None = None
+) -> tuple[list[dict], dict | None]:
     """
-    Reorder ``docs`` by cross-encoder relevance and keep the best ``top_k``.
+    Reorder ``docs`` by cross-encoder relevance and keep the best ``plan.top_k``.
 
     Returns ``(docs, record)`` where ``record`` describes this very call (latency, rank
     changes).  When reranking is disabled it returns ``(docs, None)`` untouched.  Blocking
-    and CPU-bound: call it through ``asyncio.to_thread`` from async code.
+    and CPU-bound: call it through ``asyncio.to_thread`` from async code.  ``plan`` defaults
+    to the settings as they are right now.
     """
-    with _lock:
-        enabled = _state["enabled"]
-        top_k = _state["top_k"]
+    plan = plan or get_plan()
+    top_k = plan.top_k
 
-    if not enabled or not docs:
+    if not plan.enabled or not docs:
         return docs, None
 
     model = _load_model()

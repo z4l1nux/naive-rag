@@ -25,6 +25,7 @@ from __future__ import annotations
 import asyncio
 import functools
 import logging
+import zlib
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -42,6 +43,7 @@ log = logging.getLogger(__name__)
 # `halfvec` (half precision).  Larger embedding models therefore switch to `halfvec`.
 HNSW_MAX_VECTOR_DIMS = 2000
 HNSW_MAX_HALFVEC_DIMS = 4000
+_MIN_EF_SEARCH = 40  # pgvector's own default
 
 _pool: ConnectionPool | None = None
 _stmts: Statements | None = None
@@ -141,6 +143,7 @@ def _statements() -> Statements:
 # race each other, and one of them dies with a UniqueViolation (CREATE EXTENSION IF NOT
 # EXISTS is not safe to run concurrently).
 _SCHEMA_LOCK_KEY = 0x6E616976
+_FILE_LOCK_CLASS = 0x66696C65  # namespace for the per-file locks ("file")
 
 
 def _ensure_schema(dsn: str, stmts: Statements) -> None:
@@ -230,6 +233,12 @@ def ping() -> bool:
 # ── Helpers ──────────────────────────────────────────────────────────────────
 
 
+def _file_lock_key(source_file: str) -> int:
+    """A signed 32-bit key for ``pg_advisory_xact_lock``.  Two names sharing one only wait."""
+    crc = zlib.crc32(source_file.encode("utf-8", "replace"))
+    return crc - (1 << 32) if crc >= 1 << 31 else crc
+
+
 def _vec(embedding: Sequence[float]) -> str:
     """Format a float sequence as a pgvector literal: ``[1.1,2.2,...]``."""
     return "[" + ",".join(repr(float(x)) for x in embedding) + "]"
@@ -258,9 +267,14 @@ def replace_file_chunks(source_file: str, chunks: Sequence[tuple[str, Sequence[f
     Atomically replace every chunk of ``source_file`` with ``chunks``.
 
     Re-uploading a file therefore updates it instead of duplicating it, and a failure
-    half-way through leaves the previous version untouched.
+    half-way through leaves the previous version untouched.  Two uploads of the same file at
+    the same moment take turns (a per-file advisory lock): without it each one's DELETE would
+    miss the rows the other is inserting, and the file would end up stored twice.
     """
     with get_db() as conn:
+        conn.execute(
+            "SELECT pg_advisory_xact_lock(%s, %s)", (_FILE_LOCK_CLASS, _file_lock_key(source_file))
+        )
         conn.execute("DELETE FROM documents WHERE source_file = %s", (source_file,))
         with conn.cursor() as cur:
             cur.executemany(
@@ -292,8 +306,12 @@ def list_files() -> list[dict]:
 
 @_in_thread
 def delete_document(doc_id: int) -> bool:
+    """Delete one free-text document.  A chunk of an imported file goes with its file instead."""
     with get_db() as conn:
-        return conn.execute("DELETE FROM documents WHERE id = %s", (doc_id,)).rowcount > 0
+        deleted = conn.execute(
+            "DELETE FROM documents WHERE id = %s AND source_file IS NULL", (doc_id,)
+        )
+        return deleted.rowcount > 0
 
 
 @_in_thread
@@ -306,6 +324,11 @@ def delete_file(source_file: str) -> int:
 def find_similar(embedding: Sequence[float], top_k: int) -> list[dict]:
     """The ``top_k`` chunks closest to ``embedding`` by cosine distance (HNSW index)."""
     with get_db() as conn:
+        # An HNSW scan returns at most `hnsw.ef_search` rows (40 by default), however large the
+        # LIMIT: a wide reranking pool would silently come back short.  Transaction-local.
+        conn.execute(
+            "SELECT set_config('hnsw.ef_search', %s, true)", (str(max(top_k, _MIN_EF_SEARCH)),)
+        )
         return conn.execute(
             _statements().find_similar, {"emb": _vec(embedding), "k": top_k}
         ).fetchall()

@@ -1,18 +1,20 @@
 import logging
-import os
 from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import __version__, db
+from . import __version__, config, db
 from .errors import BackendError
+from .middleware import BodyLimitMiddleware
 from .routes import documents, health, query, settings, upload
+from .textutil import clean_text
 
 logging.basicConfig(
-    level=os.getenv("LOG_LEVEL", "INFO"),
+    level=config.LOG_LEVEL,
     format="%(asctime)s %(levelname)-8s %(name)s: %(message)s",
 )
 log = logging.getLogger(__name__)
@@ -36,6 +38,29 @@ app = FastAPI(
     description="A transparent RAG pipeline: pgvector retrieval, reranking, streamed answers.",
     lifespan=lifespan,
 )
+
+
+app.add_middleware(BodyLimitMiddleware)
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_error_handler(request: Request, exc: RequestValidationError):
+    """
+    FastAPI's 422, without the echo of the rejected input.
+
+    The default body repeats what the client sent.  That can be large, and it can be text that is
+    not valid UTF-8 (a lone surrogate in a JSON string): the response could then not be encoded
+    and the client got a 500 instead of the explanation.  The field, message and type remain.
+    """
+    errors = [
+        {
+            "loc": [clean_text(p) if isinstance(p, str) else p for p in e["loc"]],
+            "msg": clean_text(str(e["msg"])),
+            "type": e["type"],
+        }
+        for e in exc.errors()
+    ]
+    return JSONResponse(status_code=422, content={"detail": errors})
 
 
 @app.exception_handler(BackendError)

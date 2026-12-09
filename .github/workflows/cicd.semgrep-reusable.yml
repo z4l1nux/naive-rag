@@ -1,9 +1,11 @@
 name: Semgrep Security Scan
 
 on:
+  # push só na main; branches com PR são cobertas pelo evento pull_request
+  # (evita rodar o scan duas vezes por commit)
   push:
     branches:
-      - "**"
+      - main
   pull_request:
     branches:
       - "**"
@@ -19,7 +21,9 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@v4
         with:
-          python-version: "3.x"
+          # Fixado: "3.x" passou a resolver para 3.15, onde o semgrep-core
+          # sofre segfault (exit -11). O semgrep suporta oficialmente 3.10-3.14.
+          python-version: "3.13"
 
       - name: Install Semgrep
         run: |

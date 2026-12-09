@@ -2,6 +2,7 @@
 
 import asyncio
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 
 import psycopg
@@ -57,6 +58,29 @@ def _explain_nearest(embedding) -> str:
             (db._vec(embedding),),
         ).fetchall()
     return "\n".join(next(iter(r.values())) for r in rows)
+
+
+@pytest.mark.integration
+class TestPing:
+    async def test_true_when_the_database_answers(self, db_ready):
+        assert await db.ping() is True
+
+    async def test_does_not_wait_for_the_pools_own_timeout(self, db_ready, monkeypatch):
+        """
+        With no connection to hand out, the pool makes a caller wait 30 s.  That is what happens
+        when PostgreSQL disappears while the app runs (the pool empties and cannot refill), and
+        the health check has to answer in seconds.  Here every connection is simply in use.
+        """
+        monkeypatch.setattr(db, "PING_TIMEOUT_SECONDS", 0.3)
+        pool = db._pool
+        held = [pool.getconn() for _ in range(pool.max_size)]
+        try:
+            started = time.monotonic()
+            assert await db.ping() is False
+            assert time.monotonic() - started < 5
+        finally:
+            for conn in held:
+                pool.putconn(conn)
 
 
 HNSW = "hnsw is a graph index for approximate vector search"

@@ -212,18 +212,29 @@ close_db = _in_thread(_close_sync)
 
 
 @contextmanager
-def get_db() -> Iterator[psycopg.Connection]:
-    """Borrow a pooled connection; commit on success, roll back on error.  Blocking."""
+def get_db(timeout: float | None = None) -> Iterator[psycopg.Connection]:
+    """
+    Borrow a pooled connection; commit on success, roll back on error.  Blocking.
+
+    ``timeout`` is how long to wait for a free connection; the pool's own default (30 s) if omitted.
+    """
     if _pool is None:
         raise RuntimeError("Database not initialised — call init_db() first")
-    with _pool.connection() as conn:
+    with _pool.connection(timeout=timeout) as conn:
         yield conn
+
+
+# How long the health check waits for a pooled connection.  If PostgreSQL disappears while the app
+# runs, the pool empties and cannot refill, and the default wait would make /api/health hang for
+# 30 s (measured) although a container healthcheck only allows a few seconds.
+PING_TIMEOUT_SECONDS = 3.0
 
 
 @_in_thread
 def ping() -> bool:
+    """Is PostgreSQL answering?  Gives up after ``PING_TIMEOUT_SECONDS`` instead of hanging."""
     try:
-        with get_db() as conn:
+        with get_db(timeout=PING_TIMEOUT_SECONDS) as conn:
             conn.execute("SELECT 1")
     except Exception:
         return False

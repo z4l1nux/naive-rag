@@ -1,23 +1,25 @@
 """
-backend.py — inference backend selection: Ollama vs llama.cpp server.
+backend.py — which engine writes the answer: Ollama or a llama.cpp server.
 
-Ollama  : cliente async atual, TurboQuant via num_ctx/num_batch (aproximacao).
-llamacpp: llama-server com API OpenAI-compativel; KV cache quantization real
-          configurada no startup via --cache-type-k / --cache-type-v.
+* ``ollama``   — the Ollama chat API (default, zero setup).
+* ``llamacpp`` — a ``llama-server`` speaking the OpenAI-compatible API.  KV-cache
+  quantization there is real, but it is configured when the server starts
+  (``--cache-type-k`` / ``--cache-type-v``), not per request.
 
-Embeddings SEMPRE via Ollama independente do backend de texto selecionado.
-Estado em memoria, resetado ao reiniciar (comportamento esperado).
+Embeddings ALWAYS go through Ollama, whichever backend is selected.
+State is in-memory and process-wide; it resets when the app restarts.
 """
+
 from __future__ import annotations
 
-import os
 import threading
+from typing import Literal, get_args
 
-_lock  = threading.Lock()
+Backend = Literal["ollama", "llamacpp"]
+BACKENDS: tuple[str, ...] = get_args(Backend)
+
+_lock = threading.Lock()
 _state: dict = {"backend": "ollama"}
-
-LLAMACPP_HOST  = os.getenv("LLAMACPP_HOST",  "http://localhost:8080")
-LLAMACPP_MODEL = os.getenv("LLAMACPP_MODEL", "gemma-3-12b")
 
 
 def get_config() -> dict:
@@ -26,6 +28,8 @@ def get_config() -> dict:
 
 
 def set_config(backend: str) -> dict:
+    if backend not in BACKENDS:
+        raise ValueError(f"backend must be one of {BACKENDS}, got {backend!r}")
     with _lock:
-        _state["backend"] = backend if backend in {"ollama", "llamacpp"} else "ollama"
+        _state["backend"] = backend
         return dict(_state)

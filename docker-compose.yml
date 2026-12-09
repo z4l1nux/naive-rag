@@ -1,38 +1,65 @@
+# Quick start:   docker compose up --build        (UI: http://localhost:3001)
+# Database only: docker compose up -d postgres   (for running the app or the tests locally)
+#
+# Settings come from an optional `.env` file next to this one (see .env.example); every
+# variable below has a working default, so the stack also starts without it.
+#
+# The ports are published on 127.0.0.1 only.  The app has NO authentication: put a
+# reverse proxy with auth in front of it before you set BIND_ADDRESS=0.0.0.0.
+
 services:
   postgres:
     image: pgvector/pgvector:pg17
     environment:
-      POSTGRES_DB: ragdb
-      POSTGRES_USER: raguser
-      POSTGRES_PASSWORD: ragpass
+      POSTGRES_DB: ${POSTGRES_DB:-ragdb}
+      POSTGRES_USER: ${POSTGRES_USER:-raguser}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-ragpass}
     volumes:
       - pgdata:/var/lib/postgresql/data
     ports:
-      - "5433:5432"
+      - "${BIND_ADDRESS:-127.0.0.1}:5433:5432"
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U raguser -d ragdb"]
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
       interval: 5s
       timeout: 5s
       retries: 10
 
   api:
-    build: .
+    build:
+      context: .
+      args:
+        WITH_RERANK: ${WITH_RERANK:-1}
+    # Everything else in `.env` (models, prefixes, limits, KV settings...) is passed
+    # through.  The `environment:` block below wins over it for the four host-specific
+    # values, because `localhost` in a local `.env` means something else inside a container.
+    env_file:
+      - path: .env
+        required: false
     environment:
-      DATABASE_URL: postgres://raguser:ragpass@postgres:5432/ragdb
-      OLLAMA_HOST: http://host.docker.internal:11434
-      EMBED_MODEL: embeddinggemma:latest
-      TEXT_MODEL: gemma4:latest
-      EMBEDDING_DIM: "768"
-      LLAMACPP_HOST: http://host.docker.internal:8080
-      LLAMACPP_MODEL: gemma-3-12b
+      DATABASE_URL: postgres://${POSTGRES_USER:-raguser}:${POSTGRES_PASSWORD:-ragpass}@postgres:5432/${POSTGRES_DB:-ragdb}
+      OLLAMA_HOST: ${DOCKER_OLLAMA_HOST:-http://host.docker.internal:11434}
+      LLAMACPP_HOST: ${DOCKER_LLAMACPP_HOST:-http://host.docker.internal:8080}
       PORT: "3001"
     ports:
-      - "3001:3001"
+      - "${BIND_ADDRESS:-127.0.0.1}:3001:3001"
+    volumes:
+      # Keeps the downloaded reranker model across rebuilds.
+      - hf_cache:/home/app/.cache/huggingface
     depends_on:
       postgres:
         condition: service_healthy
     extra_hosts:
+      # Lets the container reach Ollama / llama.cpp running on the host (needed on Linux).
       - "host.docker.internal:host-gateway"
+    # Hardening: the app needs no privileges and writes only to the cache volume and /tmp.
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
 
 volumes:
   pgdata:
+  hf_cache:

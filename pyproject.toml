@@ -1,25 +1,75 @@
 [project]
 name = "naive-rag"
-version = "0.2.0"
-description = "RAG com pgvector, FastAPI e streaming"
+version = "0.3.0"
+description = "A transparent, framework-free RAG lab: FastAPI + pgvector + Ollama, with streaming answers, reranking and live observability."
+readme = "README.md"
+license = "MIT"
+authors = [{ name = "Diego Pereira" }]
+keywords = ["rag", "pgvector", "fastapi", "ollama", "llm", "retrieval", "education"]
 requires-python = ">=3.12"
 dependencies = [
     "fastapi>=0.115.0",
     "uvicorn[standard]>=0.34.0",
-    "psycopg2-binary>=2.9.10",
+    "psycopg[binary,pool]>=3.2.0",
     "python-multipart>=0.0.18",
-    "pypdf>=6.10.0",
+    "pypdf[crypto]>=6.10.0",   # [crypto]: many "protected" PDFs use AES with an empty password
     "python-docx>=1.1.0",
     "python-dotenv>=1.0.0",
-    "numpy>=2.4.4",
     "ollama>=0.6.1",
     "httpx>=0.27.0",
-    "sentence-transformers>=5.3.0",
     "lxml>=6.1.0",
 ]
+
+[project.optional-dependencies]
+# Cross-encoder reranking (pulls in PyTorch). The app runs fine without it.
+# `torch` is listed explicitly because [tool.uv.sources] below only applies to direct
+# dependencies, not to ones that arrive through sentence-transformers.
+rerank = ["sentence-transformers>=5.3.0", "torch>=2.4.0"]
+
+[project.urls]
+Repository = "https://github.com/z4l1nux/naive-rag"
 
 [dependency-groups]
 dev = [
     "ipykernel>=7.2.0",
-    "groq>=0.32.0",
+    "numpy>=2.4.4",       # used by the teaching material (rag.py / rag.ipynb) only
+    "pytest>=8.3.0",
+    "pytest-asyncio>=0.24.0",
+    "ruff>=0.8.0",
 ]
+
+# On Linux the default PyTorch wheel depends on ~3 GB of CUDA libraries.  A MiniLM
+# cross-encoder runs on CPU, so use the CPU build there.  Other platforms are
+# unaffected (their PyPI wheels are CPU-only already).
+[tool.uv.sources]
+torch = [{ index = "pytorch-cpu", marker = "sys_platform == 'linux'" }]
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "session"
+asyncio_default_test_loop_scope = "session"
+markers = [
+    "integration: needs a real PostgreSQL with pgvector (set TEST_DATABASE_URL)",
+]
+filterwarnings = [
+    # anyio's pytest plugin still imports a name that pytest 9 deprecated.  Not ours to fix.
+    "ignore:_pytest.python.CallSpec2:pytest.PytestRemovedIn10Warning",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+extend-exclude = ["*.ipynb"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "SIM"]
+
+[tool.ruff.lint.per-file-ignores]
+# Teaching script written as notebook-style cells: bare expressions are intentional.
+"rag.py" = ["B018"]

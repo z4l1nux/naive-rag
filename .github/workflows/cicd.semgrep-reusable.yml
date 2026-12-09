@@ -1,8 +1,8 @@
 name: Semgrep Security Scan
 
 on:
-  # push só na main; branches com PR são cobertas pelo evento pull_request
-  # (evita rodar o scan duas vezes por commit)
+  # `push` only on main; branches with a PR are covered by the `pull_request` event
+  # (this avoids scanning the same commit twice).
   push:
     branches:
       - main
@@ -10,19 +10,22 @@ on:
     branches:
       - "**"
 
+permissions:
+  contents: read
+
 jobs:
   semgrep_scan:
     runs-on: ubuntu-latest
 
     steps:
       - name: Check out code
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up Python
-        uses: actions/setup-python@v4
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          # Fixado: "3.x" passou a resolver para 3.15, onde o semgrep-core
-          # sofre segfault (exit -11). O semgrep suporta oficialmente 3.10-3.14.
+          # Pinned: "3.x" started resolving to 3.15, where semgrep-core segfaults
+          # (exit -11).  Semgrep officially supports 3.10 to 3.14.
           python-version: "3.13"
 
       - name: Install Semgrep
@@ -30,17 +33,17 @@ jobs:
           python -m pip install --upgrade pip
           pip install semgrep
 
-      - name: Run Semgrep (Enforce by PARANOIA_LEVEL)
+      - name: Run Semgrep (enforce by PARANOIA_LEVEL)
         run: |
-          PARANOIA_LEVEL=1   # ajuste aqui: 1 = ERROR (CRITICAL/HIGH), 2 = WARNING+ (MEDIUM+), 3 = INFO+ (LOW+)
+          PARANOIA_LEVEL=1   # 1 = ERROR (critical/high), 2 = WARNING and above, 3 = INFO and above
 
           if [ "$PARANOIA_LEVEL" -eq 1 ]; then
-            echo "Rodando em modo PARANOIA 1 (Bloqueia apenas ERROR)"
+            echo "Running at paranoia level 1 (blocks ERROR only)"
             semgrep --config auto --severity=ERROR --error
           elif [ "$PARANOIA_LEVEL" -eq 2 ]; then
-            echo "Rodando em modo PARANOIA 2 (Bloqueia WARNING e acima)"
+            echo "Running at paranoia level 2 (blocks WARNING and above)"
             semgrep --config auto --severity=ERROR --severity=WARNING --error
           else
-            echo "Rodando em modo PARANOIA 3 (Bloqueia tudo/INFO e acima)"
+            echo "Running at paranoia level 3 (blocks everything, INFO and above)"
             semgrep --config auto --severity=ERROR --severity=WARNING --severity=INFO --error
           fi

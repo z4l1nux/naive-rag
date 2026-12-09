@@ -2,10 +2,13 @@ name: TruffleHog Secret Scanner
 
 on:
   push:
-    branches: [ "main", "master" ]
+    branches: ["main", "master"]
   pull_request:
-    branches: [ "main", "master" ]
-  workflow_dispatch: # Permite rodar manualmente
+    branches: ["main", "master"]
+  workflow_dispatch: # allows running it manually
+
+permissions:
+  contents: read
 
 jobs:
   trufflehog:
@@ -13,12 +16,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0 # Necessário baixar todo o histórico para o scanner procurar nas history trees
+          fetch-depth: 0 # the scanner needs the full history to look through the commits
 
       - name: TruffleHog OSS
-        uses: trufflesecurity/trufflehog@main
+        uses: trufflesecurity/trufflehog@4ef51f69ca6347aaa76a5e64a87eac9c0c909f71 # v3.100.1
         with:
           path: ./
           base: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}

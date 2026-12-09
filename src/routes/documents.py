@@ -1,51 +1,53 @@
 from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, field_validator
 
-from ..db import (
-    delete_document,
-    delete_file,
-    insert_document,
-    list_documents,
-    list_files,
-)
-from ..embeddings import get_embedding
+from .. import config, db
+from ..embeddings import embed_documents
+from ..textutil import clean_text
 
 router = APIRouter()
 
 
 class DocumentIn(BaseModel):
-    content: str
+    content: str = Field(max_length=config.MAX_DOCUMENT_CHARS)
+
+    @field_validator("content")
+    @classmethod
+    def not_blank(cls, value: str) -> str:
+        value = clean_text(value).strip()
+        if not value:
+            raise ValueError("content must not be empty")
+        return value
 
 
 @router.get("")
 async def get_documents():
-    return list_documents()
+    return await db.list_documents()
 
 
 @router.post("", status_code=201)
 async def create_document(body: DocumentIn):
-    if not body.content.strip():
-        raise HTTPException(status_code=400, detail="content is required")
-    embedding = await get_embedding(body.content.strip())
-    return insert_document(body.content.strip(), embedding)
+    (embedding,) = await embed_documents([body.content])
+    return await db.insert_document(body.content, embedding)
 
 
 @router.delete("/{doc_id}", status_code=204)
 async def remove_document(doc_id: int):
-    if not delete_document(doc_id):
-        raise HTTPException(status_code=404, detail="document not found")
+    if not await db.delete_document(doc_id):
+        raise HTTPException(status_code=404, detail="Document not found.")
 
 
-# ── File groups ──────────────────────────────────────────────────────
+# ── File groups ──────────────────────────────────────────────────────────────
+
 
 @router.get("/files")
 async def get_files():
-    return list_files()
+    return await db.list_files()
 
 
-@router.delete("/files/{filename}", status_code=200)
+@router.delete("/files/{filename}")
 async def remove_file(filename: str):
-    count = delete_file(filename)
+    count = await db.delete_file(filename)
     if count == 0:
-        raise HTTPException(status_code=404, detail="file not found")
+        raise HTTPException(status_code=404, detail="File not found.")
     return {"deleted": count}

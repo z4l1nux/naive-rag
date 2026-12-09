@@ -1,127 +1,79 @@
-import os
+import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from dotenv import load_dotenv
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
 
-load_dotenv()
+from . import __version__, config, db
+from .errors import BackendError
+from .middleware import BodyLimitMiddleware
+from .routes import documents, health, query, settings, upload
+from .textutil import clean_text
 
-from .db import init_db
-from .routes.documents import router as documents_router
-from .routes.query import router as query_router
-from .routes.upload import router as upload_router
-from . import turboquant
-from . import backend as backend_mod
-from . import reranker as reranker_mod
+logging.basicConfig(
+    level=config.LOG_LEVEL,
+    format="%(asctime)s %(levelname)-8s %(name)s: %(message)s",
+)
+log = logging.getLogger(__name__)
 
-BASE_DIR = Path(__file__).parent.parent
-PUBLIC_DIR = BASE_DIR / "public"
+PUBLIC_DIR = Path(__file__).resolve().parent.parent / "public"
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    init_db()
-    print("Database ready.")
-    yield
+    await db.init_db()
+    log.info("Database ready.")
+    try:
+        yield
+    finally:
+        await db.close_db()
 
 
-app = FastAPI(lifespan=lifespan)
-
-app.include_router(documents_router, prefix="/api/documents")
-app.include_router(query_router,     prefix="/api/query")
-app.include_router(upload_router,    prefix="/api/upload")
-
-
-# ── TurboQuant API ────────────────────────────────────────────────────────────
-
-class TurboQuantConfigRequest(BaseModel):
-    enabled: bool
-    mode: str   # "off" | "standard" | "aggressive"
+app = FastAPI(
+    title="naive-rag",
+    version=__version__,
+    description="A transparent RAG pipeline: pgvector retrieval, reranking, streamed answers.",
+    lifespan=lifespan,
+)
 
 
-@app.get("/api/turboquant/config")
-def tq_get_config():
-    """Return current TurboQuant enabled state and mode."""
-    return turboquant.get_config()
+app.add_middleware(BodyLimitMiddleware)
 
 
-@app.post("/api/turboquant/config")
-def tq_set_config(req: TurboQuantConfigRequest):
-    """Enable/disable TurboQuant and set compression mode."""
-    valid = {"off", "standard", "aggressive"}
-    mode  = req.mode if req.mode in valid else "off"
-    return turboquant.set_config(req.enabled, mode)
+@app.exception_handler(RequestValidationError)
+async def validation_error_handler(request: Request, exc: RequestValidationError):
+    """
+    FastAPI's 422, without the echo of the rejected input.
+
+    The default body repeats what the client sent.  That can be large, and it can be text that is
+    not valid UTF-8 (a lone surrogate in a JSON string): the response could then not be encoded
+    and the client got a 500 instead of the explanation.  The field, message and type remain.
+    """
+    errors = [
+        {
+            "loc": [clean_text(p) if isinstance(p, str) else p for p in e["loc"]],
+            "msg": clean_text(str(e["msg"])),
+            "type": e["type"],
+        }
+        for e in exc.errors()
+    ]
+    return JSONResponse(status_code=422, content={"detail": errors})
 
 
-@app.get("/api/turboquant/metrics")
-def tq_get_metrics():
-    """Return the last 50 inference metrics records plus per-mode averages."""
-    return {
-        "records": turboquant.get_metrics(),
-        "summary": turboquant.get_summary(),
-    }
+@app.exception_handler(BackendError)
+async def backend_error_handler(request: Request, exc: BackendError):
+    """Ollama / llama.cpp trouble becomes a clear 503/502 instead of a bare 500."""
+    return JSONResponse(status_code=exc.status_code, content={"detail": str(exc)})
 
 
-# ── Backend API ───────────────────────────────────────────────────────────────
+app.include_router(documents.router, prefix="/api/documents")
+app.include_router(query.router, prefix="/api/query")
+app.include_router(upload.router, prefix="/api/upload")
+app.include_router(settings.router)
+app.include_router(health.router)
 
-class BackendConfigRequest(BaseModel):
-    backend: str   # "ollama" | "llamacpp"
-
-
-@app.get("/api/backend/config")
-def backend_get_config():
-    """Return current inference backend and llama.cpp connection info."""
-    cfg = backend_mod.get_config()
-    cfg["llamacpp_host"]  = backend_mod.LLAMACPP_HOST
-    cfg["llamacpp_model"] = backend_mod.LLAMACPP_MODEL
-    return cfg
-
-
-@app.post("/api/backend/config")
-def backend_set_config(req: BackendConfigRequest):
-    """Switch inference backend between 'ollama' and 'llamacpp'."""
-    cfg = backend_mod.set_config(req.backend)
-    cfg["llamacpp_host"]  = backend_mod.LLAMACPP_HOST
-    cfg["llamacpp_model"] = backend_mod.LLAMACPP_MODEL
-    return cfg
-
-
-# ── Reranker API ──────────────────────────────────────────────────────────────
-
-class RerankerConfigRequest(BaseModel):
-    enabled: bool
-    top_n: int = 10
-    top_k: int = 3
-
-
-@app.get("/api/reranker/config")
-def reranker_get_config():
-    """Return current reranker state (enabled, top_n, top_k)."""
-    return reranker_mod.get_config()
-
-
-@app.post("/api/reranker/config")
-def reranker_set_config(req: RerankerConfigRequest):
-    """Enable/disable cross-encoder reranking and set top_n / top_k."""
-    if req.top_n <= req.top_k:
-        from fastapi import HTTPException
-        raise HTTPException(status_code=422, detail="top_n must be greater than top_k")
-    if req.top_n < 1 or req.top_k < 1:
-        from fastapi import HTTPException
-        raise HTTPException(status_code=422, detail="top_n and top_k must be positive")
-    return reranker_mod.set_config(req.enabled, req.top_n, req.top_k)
-
-
-@app.get("/api/reranker/metrics")
-def reranker_get_metrics():
-    """Return the last 50 reranking records plus aggregate summary."""
-    return {
-        "records": reranker_mod.get_metrics(),
-        "summary": reranker_mod.get_summary(),
-    }
-
-
+# Registered last so it never shadows an API route.
 app.mount("/", StaticFiles(directory=str(PUBLIC_DIR), html=True), name="static")

@@ -1,8 +1,8 @@
 name: vet OSS Components
 
 on:
-  # push só na main; branches com PR são cobertas pelo evento pull_request
-  # (evita rodar o vet duas vezes por commit)
+  # `push` only on main; branches with a PR are covered by the `pull_request` event
+  # (this avoids running vet twice for the same commit).
   push:
     branches:
       - main
@@ -11,14 +11,14 @@ on:
       - "**"
 
 permissions:
-  # Required for actions/checkout@v4
+  # Required for actions/checkout
   contents: read
 
-  # Required for writing pull request comment
+  # Required for writing the pull request comment
   issues: write
   pull-requests: write
 
-  # Required for uploading findings to Github security tab
+  # Required for uploading findings to the GitHub Security tab
   security-events: write
 
 jobs:
@@ -29,15 +29,15 @@ jobs:
     steps:
       - name: Checkout
         id: checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Run vet
         id: vet
-        uses: safedep/vet-action@v1
+        uses: safedep/vet-action@6247cccd1b6683a27946ea3a0d45d3865346918b # v1.1.12
         with:
           policy: .github/policies/vet-policy.yml
           trusted-registries: |
 
         env:
-          # Required for writing pull request comment
+          # Required for writing the pull request comment
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

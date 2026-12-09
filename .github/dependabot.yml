@@ -1,0 +1,40 @@
+# Keeps dependencies and the pinned GitHub Actions (referenced by commit SHA) current.
+# Updates arrive as grouped pull requests, and CI runs on each of them.
+#
+# Supply-chain cooldown: a new release is only proposed once it has been published for
+# 7 days, so a compromised release has time to be noticed and pulled before it reaches this
+# repository.  Dependabot's security updates ignore the cooldown, so fixes still arrive at once.
+version: 2
+
+updates:
+  - package-ecosystem: "uv"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    cooldown:
+      default-days: 7
+    groups:
+      python-dependencies:
+        patterns: ["*"]
+
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    cooldown:
+      default-days: 7
+    groups:
+      github-actions:
+        patterns: ["*"]
+
+  - package-ecosystem: "docker"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    cooldown:
+      default-days: 7
+    ignore:
+      # The Python version is a deliberate choice (requires-python, CI matrix, the
+      # PyTorch wheels), not something to bump automatically.
+      - dependency-name: "python"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]

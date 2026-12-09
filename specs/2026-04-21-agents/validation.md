@@ -1,115 +1,119 @@
-# Validation — como verificar que o sistema ainda funciona
+# Validation: how to verify the system still works
 
-Checklist de smoke tests para validar o sistema após mudanças, atualizações de dependência ou troca de modelo.
+A checklist of smoke tests to validate the system after changes, dependency updates or a model swap.
 
 ---
 
-## Pré-requisitos
+## Prerequisites
 
 ```bash
-ollama serve                          # Ollama rodando no host
-ollama pull embeddinggemma:latest     # modelo de embeddings presente
-ollama pull gemma4:latest             # modelo de geração presente
-docker compose up --build -d          # API + Postgres no ar
+ollama serve                          # Ollama running on the host
+ollama pull embeddinggemma:latest     # embedding model present
+ollama pull gemma4:latest             # generation model present
+docker compose up --build -d          # API + Postgres up
 ```
 
-Aguardar o log `Database ready.` antes de prosseguir.
+Wait for the `Database ready.` log line before continuing.
 
 ---
 
-## 1. Health da API
+## 1. API health
 
 ```bash
 curl -s http://localhost:3001/api/documents | python3 -m json.tool
-# Esperado: [] (array vazio ou lista de docs existentes)
+# Expected: [] (an empty array or the list of existing docs)
 ```
 
-Qualquer resposta 2xx confirma que FastAPI inicializou, `init_db()` rodou e o pool de conexões está ativo.
+Any 2xx response confirms that FastAPI started, `init_db()` ran and the connection pool is active.
+
+Note: since v0.3.0, `curl -s http://localhost:3001/api/health` also reports the status of the database and of Ollama (`ok` or `degraded`).
 
 ---
 
-## 2. Ingestão de documento de texto
+## 2. Text document ingestion
 
 ```bash
 curl -s -X POST http://localhost:3001/api/documents \
   -H "Content-Type: application/json" \
-  -d '{"content": "O pgvector é uma extensão do PostgreSQL para busca vetorial."}' \
+  -d '{"content": "pgvector is a PostgreSQL extension for vector search."}' \
   | python3 -m json.tool
-# Esperado: objeto com id, content, created_at
+# Expected: object with id, content, created_at
 ```
 
-Valida: `get_embedding()` → Ollama → `insert_document()` → pgvector.
+Validates: `embed_documents()` → Ollama → `insert_document()` → pgvector.
 
 ---
 
-## 3. Upload de arquivo
+## 3. File upload
 
 ```bash
-# Criar um arquivo de teste
-echo "RAG combina recuperação de documentos com geração de texto por LLMs." > /tmp/test.txt
+# Create a test file
+echo "RAG combines document retrieval with text generation by LLMs." > /tmp/test.txt
 
 curl -s -X POST http://localhost:3001/api/upload \
   -F "file=@/tmp/test.txt" \
   -F "chunkSize=500" \
   -F "overlap=50" \
   | python3 -m json.tool
-# Esperado: {"source": "test.txt", "chunks": 1}
+# Expected: {"source": "test.txt", "chunks": 1}
 ```
 
-Valida: `validate_file()` → `extract_text()` → `chunk_text()` → loop de embeddings → `insert_document()`.
+Validates: `validate_file()` → `extract_text()` → `chunk_text()` → `embed_documents()` → `replace_file_chunks()`.
 
 ---
 
-## 4. Listagem de arquivos
+## 4. File listing
 
 ```bash
 curl -s http://localhost:3001/api/documents/files | python3 -m json.tool
-# Esperado: [{"source_file": "test.txt", "chunk_count": 1, "created_at": "..."}]
+# Expected: [{"source_file": "test.txt", "chunk_count": 1, "created_at": "..."}]
 ```
 
-Valida: `list_files()` com `GROUP BY source_file`.
+Validates: `list_files()` with `GROUP BY source_file`.
 
 ---
 
-## 5. Query RAG com streaming
+## 5. RAG query with streaming
 
 ```bash
 curl -s -N -X POST http://localhost:3001/api/query \
   -H "Content-Type: application/json" \
-  -d '{"question": "O que é pgvector?", "topK": 3}'
-# Esperado: linhas SSE começando com "data: "
-# Sequência: tokens → sources → metrics
+  -d '{"question": "What is pgvector?", "topK": 3}'
+# Expected: SSE lines starting with "data: "
+# Sequence: tokens → sources → metrics
 ```
 
-Verificar que:
-- Pelo menos um evento `{"type": "token", ...}` é emitido
-- Um evento `{"type": "sources", "sources": [...]}` aparece ao final
-- Um evento `{"type": "metrics", ...}` é emitido (apenas se backend Ollama)
+Check that:
+- At least one `{"type": "token", ...}` event is emitted
+- A `{"type": "sources", "sources": [...]}` event appears after the tokens
+- A `{"type": "metrics", ...}` event is emitted (with either backend; before v0.3.0, only with the Ollama backend)
 
 ---
 
-## 6. TurboQuant — configuração e métricas
+## 6. KV-cache lab (formerly "TurboQuant"): configuration and metrics
+
+The endpoints keep the `/api/turboquant/*` paths.
 
 ```bash
-# Verificar estado inicial (off)
+# Check the initial state (off)
 curl -s http://localhost:3001/api/turboquant/config
-# Esperado: {"enabled": false, "mode": "off"}
+# Expected: {"enabled": false, "mode": "off"}
 
-# Ativar modo standard
+# Enable the standard profile (Profile A in the UI)
 curl -s -X POST http://localhost:3001/api/turboquant/config \
   -H "Content-Type: application/json" \
   -d '{"enabled": true, "mode": "standard"}'
-# Esperado: {"enabled": true, "mode": "standard"}
+# Expected: {"enabled": true, "mode": "standard"}
 
-# Fazer uma query e checar métricas
+# Make a query and check the metrics
 curl -s -N -X POST http://localhost:3001/api/query \
   -H "Content-Type: application/json" \
-  -d '{"question": "O que é pgvector?"}' > /dev/null
+  -d '{"question": "What is pgvector?"}' > /dev/null
 
 curl -s http://localhost:3001/api/turboquant/metrics | python3 -m json.tool
-# Esperado: records com pelo menos 1 entrada, summary com dados para "standard"
+# Expected: records with at least 1 entry, summary with data for "standard"
 
-# Restaurar para off
+# Restore to off
 curl -s -X POST http://localhost:3001/api/turboquant/config \
   -H "Content-Type: application/json" \
   -d '{"enabled": false, "mode": "off"}'
@@ -117,134 +121,141 @@ curl -s -X POST http://localhost:3001/api/turboquant/config \
 
 ---
 
-## 7. Alternância de backend
+## 7. Backend switching
 
 ```bash
 curl -s http://localhost:3001/api/backend/config
-# Esperado: {"backend": "ollama", "llamacpp_host": "...", "llamacpp_model": "..."}
+# Expected: {"backend": "ollama", "llamacpp_host": "...", "llamacpp_model": "..."}
 
 curl -s -X POST http://localhost:3001/api/backend/config \
   -H "Content-Type: application/json" \
   -d '{"backend": "llamacpp"}'
-# Esperado: {"backend": "llamacpp", ...}
+# Expected: {"backend": "llamacpp", ...}
 
-# Query com backend llamacpp (llama-server pode estar offline — verificar erro gracioso)
+# Query with the llamacpp backend (llama-server may be offline: check for a graceful error)
 curl -s -N -X POST http://localhost:3001/api/query \
   -H "Content-Type: application/json" \
-  -d '{"question": "teste"}' | head -1
-# Esperado se server offline: data: {"type": "error", "message": "llama.cpp server nao encontrado..."}
+  -d '{"question": "test"}' | head -1
+# Expected if the server is offline: data: {"type": "error", "message": "No llama.cpp server at <host>. Start llama-server before using this backend."}
 
-# Restaurar para ollama
+# Restore to ollama
 curl -s -X POST http://localhost:3001/api/backend/config \
   -H "Content-Type: application/json" \
   -d '{"backend": "ollama"}'
 ```
 
+Note: before v0.3.0 the error message read `llama.cpp server nao encontrado em <host>. Inicie o servidor antes de usar este backend.`
+
 ---
 
-## 8. Remoção de dados
+## 8. Data removal
 
 ```bash
-# Remover arquivo e seus chunks
+# Remove a file and its chunks
 curl -s -X DELETE "http://localhost:3001/api/documents/files/test.txt"
-# Esperado: {"deleted": 1}
+# Expected: {"deleted": 1}
 
-# Verificar que sumiu
+# Check that it is gone
 curl -s http://localhost:3001/api/documents/files
-# Esperado: [] ou lista sem test.txt
+# Expected: [] or a list without test.txt
 ```
 
 ---
 
-## 9. Regressão de schema (halfvec)
+## 9. Schema regression (halfvec)
 
-Válido apenas ao trocar `EMBEDDING_DIM` para um valor > 2000:
+Valid only when changing `EMBEDDING_DIM` to a value > 2000:
 
 ```bash
-# No .env, ajustar EMBEDDING_DIM=3072 (ex.: modelos nomic v2)
-# Então:
-docker compose down -v   # apaga o volume do Postgres
+# In .env, set EMBEDDING_DIM=3072 (any value above 2000 uses halfvec)
+# Then:
+docker compose down -v   # deletes the Postgres volume
 docker compose up --build -d
-# Verificar que a tabela criada usa halfvec(3072) e não vector(3072)
-docker compose exec postgres psql -U rag -d rag \
+# Check that the created table uses halfvec(3072) and not vector(3072)
+docker compose exec postgres psql -U raguser -d ragdb \
   -c "\d documents"
-# Esperado: coluna embedding do tipo halfvec(3072)
+# Expected: embedding column of type halfvec(3072)
 ```
+
+Note: since v0.3.0 the app refuses to start when `EMBEDDING_DIM` does not match an existing table, which is why the volume is wiped first.
 
 ---
 
-## Cleanup após os testes
+## Cleanup after the tests
 
 ```bash
-# Remover arquivo de teste (se ainda existir)
+# Remove the test file (if it still exists)
 curl -s -X DELETE "http://localhost:3001/api/documents/files/test.txt"
 
-# Remover documentos avulsos criados no passo 2
-# Liste os ids primeiro:
+# Remove the standalone documents created in step 2
+# List the ids first:
 curl -s http://localhost:3001/api/documents | python3 -c "import sys,json; [print(d['id']) for d in json.load(sys.stdin)]"
-# Então para cada id:
+# Then for each id:
 curl -s -X DELETE http://localhost:3001/api/documents/<id>
 
-# Ou destruir o volume do Postgres para estado completamente limpo:
+# Or destroy the Postgres volume for a completely clean state:
 # docker compose down -v && docker compose up -d
 ```
 
 ---
 
-## 10. Segurança (shift-left)
+## 10. Security (shift-left)
 
-Executar localmente antes de qualquer PR que toque `src/` ou `Dockerfile`.
+Run locally before any PR that touches `src/` or the `Dockerfile`.
 
 ```bash
-# SAST — Semgrep (0 findings blocking esperado)
+# SAST: Semgrep (0 blocking findings expected)
 uv tool run semgrep --config auto src/ --text
-# Esperado: "Findings: 0 (0 blocking)"
+# Expected: 0 blocking findings (the CI job runs: semgrep --config auto --severity=ERROR --error)
 
-# SCA — pip-audit (0 vulnerabilidades conhecidas esperado)
+# SCA: pip-audit (0 known vulnerabilities expected)
 uv tool run --python 3.12 pip-audit --requirement <(uv export --no-hashes --no-dev)
-# Esperado: "No known vulnerabilities found"
+# Expected: "No known vulnerabilities found"
 
-# Container não-root — verificar USER no Dockerfile
+# Non-root container: check USER in the Dockerfile
 grep -n "^USER" Dockerfile
-# Esperado: "USER appuser" (ou outro usuário não-root)
+# Expected: "USER app" (or another non-root user)
 
-# Sem segredos em código
+# No secrets in code
 git log --all --format="%H" | head -20 | xargs -I{} git show {} -- "*.py" "*.yml" | \
   grep -iE "(password|secret|api_key|token)\s*=\s*['\"][^'\"]{8,}" | grep -v "test\|example\|placeholder"
-# Esperado: nenhuma linha
+# Expected: no lines
 ```
 
-### Verificações de comportamento seguro
+### Safe-behavior checks
 
 ```bash
-# topK sem cap — verificar que valores muito altos não quebram o servidor
+# topK with no cap: check that very high values do not break the server
 curl -s -X POST http://localhost:3001/api/query \
   -H "Content-Type: application/json" \
-  -d '{"question": "teste", "topK": 100}'
-# Esperado: resposta normal (sem crash); documentar se retornar mais de 20 chunks
+  -d '{"question": "test", "topK": 100}'
+# Expected: HTTP 422, a validation error saying topK must be at most 20
+# (before v0.3.0: a normal response with no crash; document it if it returns more than 20 chunks)
 
-# Upload de tipo não suportado
+# Unsupported file type
 curl -s -X POST http://localhost:3001/api/upload \
   -F "file=@/etc/passwd"
-# Esperado: HTTP 400 com {"detail": "Tipo de arquivo nao suportado"}
+# Expected: HTTP 415 with {"detail": "Unsupported file type: .(none). Use one of: docx, md, pdf, txt"}
+# (before v0.3.0: HTTP 400 with {"detail": "Tipo de arquivo nao suportado"})
 
-# Path traversal via filename (mitigado pelo parser, não pelo nome)
-echo "teste" > /tmp/test.txt
+# Path traversal through the filename (mitigated by the parser, not by the name)
+echo "test" > /tmp/test.txt
 curl -s -X POST http://localhost:3001/api/upload \
   -F "file=@/tmp/test.txt;filename=../../etc/test.txt"
-# Esperado: arquivo processado normalmente, source_file salvo como "../../etc/test.txt"
-# Nota: sem execução de arquivo — risco limitado a nome salvo no banco
+# Expected: file processed normally, source_file saved as "test.txt" (base name only)
+# (before v0.3.0: saved as "../../etc/test.txt")
+# Note: no file is executed either way; the risk was limited to a name saved in the database
 ```
 
 ---
 
-## Indicadores de falha
+## Failure indicators
 
-| Sintoma | Causa provável |
-|---------|---------------|
-| `curl /api/documents` retorna 500 | Postgres não inicializou ou `DATABASE_URL` errada |
-| `get_embedding` falha com timeout | Ollama não está rodando ou modelo não baixado |
-| Query SSE retorna `{"type":"error","message":"..."}` | Modelo Ollama não disponível |
-| Upload retorna `{"detail": "Tipo de arquivo nao suportado"}` | Extensão fora de `{pdf, docx, md, txt}` |
-| Upload retorna 500 com `Erro ao extrair texto` | `pypdf` ou `python-docx` não instalados (`uv sync`) |
-| Métricas TurboQuant vazias após query | Backend ativo é `llamacpp` (métricas são estimativas, verificar código) |
+| Symptom | Probable cause |
+|---------|----------------|
+| `curl /api/documents` returns 500 | Postgres did not initialize or `DATABASE_URL` is wrong |
+| Embedding fails (HTTP 503 or 502 mentioning Ollama) | Ollama is not running or the model has not been pulled |
+| The SSE query returns `{"type":"error","message":"..."}` | The Ollama model is not available |
+| Upload returns `{"detail": "Unsupported file type: ..."}` (HTTP 415) | Extension outside `{pdf, docx, md, txt}` |
+| Upload returns 500 | `pypdf` or `python-docx` not installed (`uv sync`) |
+| KV-cache lab metrics empty after a query | The query failed or the knowledge base was empty (the pipeline returns before generating, so no `metrics` event is sent) |

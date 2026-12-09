@@ -1,74 +1,74 @@
-# Plan — Fase 4: Re-ranking pós-retrieval
+# Plan: Phase 4, post-retrieval reranking
 
-Entrega completa conforme roadmap: spike de tecnologia → lógica de reranking → config API → métricas comparativas.
-
----
-
-## Passo 0 — Spike de tecnologia
-
-Antes de qualquer código de produção, validar as duas abordagens candidatas.
-
-- [ ] **Spike A — `sentence-transformers`**
-  - Instalar `sentence-transformers` em ambiente isolado (`uv add --dev`)
-  - Carregar `cross-encoder/ms-marco-MiniLM-L-6-v2` (~85MB)
-  - Medir: latência por par (query, chunk) em CPU, footprint de memória, tamanho de imagem Docker
-
-- [ ] **Spike B — `llama-server /rerank`**
-  - Verificar se a versão atual do llama.cpp tem endpoint `POST /rerank`
-  - Baixar um modelo cross-encoder em GGUF (ex.: `ms-marco-MiniLM-L-6-v2.gguf`)
-  - Medir: latência por par, overhead de rede vs. in-process, API contract
-
-- [ ] **Decisão documentada** — registrar em `requirements.md` qual abordagem foi escolhida e por quê, com os números do spike.
+Full delivery per the roadmap: technology spike → reranking logic → config API → comparative metrics.
 
 ---
 
-## Passo 1 — Módulo de reranking
+## Step 0: Technology spike
 
-- [ ] `src/reranker.py` — estado, configuração e função de scoring
-  - Estado em memória: `{"enabled": false, "top_n": 10, "top_k": 3}` (thread-safe, padrão `backend.py`)
+Before any production code, validate the two candidate approaches.
+
+- [ ] **Spike A: `sentence-transformers`**
+  - Install `sentence-transformers` in an isolated environment (`uv add --dev`)
+  - Load `cross-encoder/ms-marco-MiniLM-L-6-v2` (~85MB)
+  - Measure: latency per (query, chunk) pair on CPU, memory footprint, Docker image size
+
+- [ ] **Spike B: `llama-server /rerank`**
+  - Check whether the current llama.cpp version has a `POST /rerank` endpoint
+  - Download a cross-encoder model in GGUF (e.g. `ms-marco-MiniLM-L-6-v2.gguf`)
+  - Measure: latency per pair, network overhead vs. in-process, API contract
+
+- [ ] **Documented decision**: record in `requirements.md` which approach was chosen and why, with the spike numbers.
+
+---
+
+## Step 1: Reranking module
+
+- [ ] `src/reranker.py`: state, configuration and scoring function
+  - In-memory state: `{"enabled": false, "top_n": 10, "top_k": 3}` (thread-safe, same pattern as `backend.py`)
   - `get_config() → dict`
   - `set_config(enabled, top_n, top_k) → dict`
-  - `rerank(query: str, docs: list[dict], top_k: int) → list[dict]` — recebe os `top_n` do pgvector, devolve `top_k` reordenados por score cross-encoder; retorna `docs` inalterado se `enabled=False`
+  - `rerank(query: str, docs: list[dict], top_k: int) → list[dict]`: receives the `top_n` docs from pgvector and returns `top_k` reordered by cross-encoder score; returns `docs` unchanged if `enabled=False`
 
 ---
 
-## Passo 2 — Integração no pipeline RAG
+## Step 2: Integration into the RAG pipeline
 
-- [ ] `src/rag.py` — inserir chamada ao reranker entre `find_similar()` e a montagem do contexto
+- [ ] `src/rag.py`: insert the call to the reranker between `find_similar()` and context assembly
   ```
-  docs = find_similar(query_embedding, top_n)   # top_n aumentado
-  docs = reranker.rerank(question, docs, top_k)  # reduz para top_k
+  docs = find_similar(query_embedding, top_n)   # top_n increased
+  docs = reranker.rerank(question, docs, top_k)  # reduces to top_k
   context = "\n\n".join(d["content"] for d in docs)
   ```
-- [ ] `src/db.py` — nenhuma mudança (a query já aceita `top_k` variável via `LIMIT %s`)
+- [ ] `src/db.py`: no changes (the query already accepts a variable `top_k` through `LIMIT %s`)
 
 ---
 
-## Passo 3 — Config API
+## Step 3: Config API
 
-- [ ] `src/main.py` — três endpoints novos:
-  - `GET  /api/reranker/config` — retorna estado atual
-  - `POST /api/reranker/config` — altera `enabled`, `top_n`, `top_k`
-  - Validação: `top_n > top_k`, ambos positivos; valores inválidos retornam 422
-
----
-
-## Passo 4 — Métricas comparativas
-
-- [ ] `src/reranker.py` — `record_metric(query, docs_before, docs_after, latency_ms) → dict`
-  - Captura: posição de cada doc antes e depois do reranking, delta de score, latência
-  - Ring buffer de 50 registros (mesmo padrão do `turboquant.py`)
-
-- [ ] `src/main.py` — endpoint `GET /api/reranker/metrics`
-  - Retorna `{"records": [...], "summary": {"avg_latency_ms": ..., "avg_rank_delta": ...}}`
-
-- [ ] `src/rag.py` — emitir evento SSE `{"type": "reranker", "record": {...}}` após o evento `sources`, quando reranker estiver ativo
+- [ ] `src/main.py`: three new endpoints:
+  - `GET  /api/reranker/config`: returns the current state
+  - `POST /api/reranker/config`: changes `enabled`, `top_n`, `top_k`
+  - Validation: `top_n > top_k`, both positive; invalid values return 422
 
 ---
 
-## Passo 5 — Documentação
+## Step 4: Comparative metrics
 
-- [ ] `docs/reranking.md` — conceito de cross-encoder vs. bi-encoder, parâmetros `top_n`/`top_k`, como iniciar o modelo, exemplos de comparação com/sem reranker
-- [ ] `README.md` — adicionar linha na tabela de stack e endpoint na seção de API
-- [ ] `specs/tech-stack.md` — adicionar reranker na tabela principal, remover da tabela de lacunas
-- [ ] `specs/roadmap.md` — marcar itens da Fase 4 como ✅
+- [ ] `src/reranker.py`: `record_metric(query, docs_before, docs_after, latency_ms) → dict`
+  - Captures: position of each doc before and after reranking, score delta, latency
+  - Ring buffer of 50 records (same pattern as `turboquant.py`)
+
+- [ ] `src/main.py`: `GET /api/reranker/metrics` endpoint
+  - Returns `{"records": [...], "summary": {"avg_latency_ms": ..., "avg_rank_delta": ...}}`
+
+- [ ] `src/rag.py`: emit the SSE event `{"type": "reranker", "record": {...}}` after the `sources` event, when the reranker is active
+
+---
+
+## Step 5: Documentation
+
+- [ ] `docs/reranking.md`: cross-encoder vs. bi-encoder concept, the `top_n`/`top_k` parameters, how to start the model, examples comparing results with and without the reranker
+- [ ] `README.md`: add a row to the stack table and the endpoint to the API section
+- [ ] `specs/tech-stack.md`: add the reranker to the main table, remove it from the gaps table
+- [ ] `specs/roadmap.md`: mark the Phase 4 items as ✅

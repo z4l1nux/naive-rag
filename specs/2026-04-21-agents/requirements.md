@@ -1,111 +1,113 @@
-# Requirements — decisões de design (retroativo)
+# Requirements: design decisions (retroactive)
 
-Decisões arquiteturais derivadas do código implementado e da documentação existente.
+> **Status:** a retroactive record of Phases 1 to 3, all implemented. Despite the directory name it does not cover agents: there is no agent code in `src/`. Later changes (v0.3.0, see `specs/roadmap.md`, Phase 6): psycopg 3 with a synchronous pool run through `asyncio.to_thread` replaced psycopg2; embeddings are batched and re-importing a file replaces its chunks; "TurboQuant" became a KV-cache lab whose memory figures are estimates; the container runs as the non-root user `app`; `topK`, uploads and other inputs are bounded.
 
----
-
-## Infraestrutura
-
-**Docker Compose isola PostgreSQL; Ollama fica no host.**
-O Ollama precisa de acesso à GPU diretamente. Containerizá-lo exige configuração de passthrough de dispositivo e complica o setup. A solução foi deixá-lo no host e acessá-lo via `host.docker.internal` a partir do container da API.
-
-**PostgreSQL em vez de banco vetorial dedicado (Pinecone, Weaviate, Qdrant).**
-O pgvector é suficiente para o volume educacional deste projeto, não exige um serviço adicional, e mantém a stack simples: um container a menos, nenhuma nova API para aprender.
-
-**HNSW em vez de IVFFlat.**
-IVFFlat exige pré-treinamento com um número mínimo de vetores e degrada em datasets pequenos. HNSW funciona corretamente desde o primeiro documento inserido, sem configuração adicional.
+Architectural decisions derived from the implemented code and the existing documentation.
 
 ---
 
-## API e streaming
+## Infrastructure
 
-**FastAPI em vez de Flask.**
-FastAPI tem suporte nativo a `async/await`, validação automática via Pydantic, e `StreamingResponse` que aceita `AsyncGenerator` diretamente — os três são necessários para SSE sem workarounds.
+**Docker Compose isolates PostgreSQL; Ollama stays on the host.**
+Ollama needs direct access to the GPU. Containerizing it requires device passthrough configuration and complicates the setup. The solution was to leave it on the host and reach it through `host.docker.internal` from the API container.
 
-**SSE em vez de WebSocket.**
-A comunicação é unidirecional: servidor envia tokens, cliente só lê. SSE é mais simples, funciona sobre HTTP, e não exige upgrade de protocolo.
+**PostgreSQL instead of a dedicated vector database (Pinecone, Weaviate, Qdrant).**
+pgvector is enough for the educational volume of this project, needs no additional service, and keeps the stack simple: one container fewer, no new API to learn.
 
-**Rotas de API registradas antes do `StaticFiles`.**
-O `StaticFiles` do FastAPI captura qualquer rota não reconhecida. Se registrado primeiro, interceptaria `/api/*` antes dos routers. A ordem em `main.py` é deliberada.
-
-**Header `X-Accel-Buffering: no` em respostas SSE.**
-Nginx e outros proxies reversos fazem buffer de respostas por padrão. Sem esse header, o cliente recebe todos os tokens de uma vez ao final da geração, destruindo a experiência de streaming.
+**HNSW instead of IVFFlat.**
+IVFFlat requires pre-training with a minimum number of vectors and degrades on small datasets. HNSW works correctly from the first inserted document, with no additional configuration.
 
 ---
 
-## Banco de dados
+## API and streaming
 
-**`psycopg2` (síncrono) em vez de `asyncpg`.**
-O psycopg2 é o driver mais estável e documentado para PostgreSQL em Python. O FastAPI delega chamadas síncronas a um threadpool automaticamente. Para queries simples de INSERT/SELECT, a diferença de throughput é negligível.
+**FastAPI instead of Flask.**
+FastAPI has native `async/await` support, automatic validation through Pydantic, and a `StreamingResponse` that accepts an `AsyncGenerator` directly. All three are needed for SSE without workarounds.
 
-**`ThreadedConnectionPool` com `minconn=1, maxconn=5`.**
-Evita criar uma conexão nova por request sem over-provisionar conexões no Postgres. O pool é gerenciado pelo context manager `get_db()`.
+**SSE instead of WebSocket.**
+The communication is unidirectional: the server sends tokens and the client only reads. SSE is simpler, works over HTTP, and needs no protocol upgrade.
 
-**`autocommit=True` apenas no DDL de inicialização.**
-`CREATE EXTENSION`, `CREATE TABLE` e `CREATE INDEX` não podem rodar dentro de uma transação no PostgreSQL. A conexão de `init_db()` usa `autocommit` e é fechada imediatamente após. Todas as queries de dados usam transações normais via `get_db()`.
+**API routes registered before `StaticFiles`.**
+FastAPI's `StaticFiles` captures any unrecognized route. If it were registered first, it would intercept `/api/*` before the routers. The order in `main.py` is deliberate.
 
-**Migração automática não-destrutiva com `ALTER TABLE ADD COLUMN IF NOT EXISTS`.**
-Permite que instâncias criadas antes do suporte a upload de arquivos evoluam o schema sem `docker compose down -v`. Sem ORM, sem migration runner — o DDL fica em `init_db()`.
-
-**`halfvec` condicional para `EMBEDDING_DIM > 2000`.**
-`vector` no pgvector suporta até 2000 dimensões para índices HNSW. Modelos com dimensões maiores precisam de `halfvec`. A lógica em `db.py` seleciona o tipo e a ops class automaticamente via `EMBEDDING_DIM`.
+**`X-Accel-Buffering: no` header on SSE responses.**
+Nginx and other reverse proxies buffer responses by default. Without this header, the client receives all the tokens at once at the end of the generation, which ruins the streaming experience.
 
 ---
 
-## Chunking e ingestão
+## Database
 
-**Recursive character text splitter sem dependências externas.**
-A lógica em `src/chunker.py` é idêntica em comportamento ao `RecursiveCharacterTextSplitter` do LangChain, mas implementada em ~70 linhas. Elimina uma dependência pesada para algo que é conceitualmente simples.
+**`psycopg2` (synchronous) instead of `asyncpg`.**
+psycopg2 is the most stable and best-documented PostgreSQL driver for Python. FastAPI automatically delegates synchronous calls to a threadpool. For simple INSERT/SELECT queries, the throughput difference is negligible.
 
-**Ingestão sequencial de chunks em vez de paralela.**
-O Ollama é single-thread por padrão. Requisições paralelas ficam enfileiradas de qualquer forma. Processamento sequencial é mais previsível, evita timeouts por acúmulo de requisições pendentes, e simplifica o tratamento de erros.
+**`ThreadedConnectionPool` with `minconn=1, maxconn=5`.**
+Avoids creating a new connection per request without over-provisioning connections in Postgres. The pool is managed by the `get_db()` context manager.
 
-**Limite de 20 MB por arquivo.**
-Arquivos maiores produzem centenas de chunks e podem travar o Ollama por minutos. 20 MB cobre a grande maioria de PDFs e DOCXs educacionais.
+**`autocommit=True` only for the initialization DDL.**
+`CREATE EXTENSION`, `CREATE TABLE` and `CREATE INDEX` cannot run inside a transaction in PostgreSQL. The `init_db()` connection uses `autocommit` and is closed right after. All data queries use normal transactions through `get_db()`.
 
-**Lazy import de `pypdf` e `python-docx` em `parsers.py`.**
-As bibliotecas são importadas apenas quando o tipo de arquivo correspondente é processado. Reduz o tempo de inicialização da API e o footprint de memória base.
+**Non-destructive automatic migration with `ALTER TABLE ADD COLUMN IF NOT EXISTS`.**
+Lets instances created before file upload support evolve their schema without `docker compose down -v`. No ORM, no migration runner: the DDL lives in `init_db()`.
+
+**Conditional `halfvec` for `EMBEDDING_DIM > 2000`.**
+`vector` in pgvector supports up to 2000 dimensions for HNSW indexes. Models with larger dimensions need `halfvec`. The logic in `db.py` selects the type and the ops class automatically through `EMBEDDING_DIM`.
 
 ---
 
-## TurboQuant e backends
+## Chunking and ingestion
 
-**Embeddings sempre via Ollama, independente do backend de texto.**
-O `llama-server` não tem API de embeddings compatível de forma simples. Separar as responsabilidades simplifica o código: Ollama → embeddings, backend configurável → geração de texto.
+**Recursive character text splitter with no external dependencies.**
+The logic in `src/chunker.py` follows the same approach as LangChain's `RecursiveCharacterTextSplitter`, but is implemented in ~70 lines. It removes a heavy dependency for something that is conceptually simple.
 
-**Estado de backend e TurboQuant em memória (reset no restart).**
-Ambos são configurações de sessão de experimento, não configuração persistente. Reiniciar o servidor volta ao estado padrão deliberadamente — comportamento esperado para uso educacional/laboratorial.
+**Sequential chunk ingestion instead of parallel.**
+Ollama is single-threaded by default. Parallel requests end up queued anyway. Sequential processing is more predictable, avoids timeouts from an accumulation of pending requests, and simplifies error handling.
 
-**Fórmula KV Cache baseada na arquitetura do Gemma 3 12B.**
-`tokens × 2 × hidden_dim × layers × bytes_per_value`, onde `hidden_dim = head_dim(256) × num_kv_heads(8) = 2048` e `layers = 48`. Os valores são hardcoded para Gemma 3 12B porque é o modelo de referência do projeto. A fórmula é exibida nos docs como material educacional. Se outro modelo for usado, as métricas de memória estarão erradas — isso é limitação conhecida e documentada, não bug.
+**20 MB limit per file.**
+Larger files produce hundreds of chunks and can stall Ollama for minutes. 20 MB covers the vast majority of educational PDFs and DOCXs.
 
-**Métricas TurboQuant com backend llama.cpp são estimativas.**
-O llama-server expõe `prompt_tokens` e `completion_tokens` via `usage` no chunk final, mas não separa `prompt_eval_duration` de `eval_duration`. O campo `eval_duration` recebe o tempo total de inferência como aproximação. Os valores de `tokens_per_sec` e `memory_reduction` são calculados corretamente, mas `prompt_eval_ms` sempre aparece como `0` para llama.cpp.
+**Lazy import of `pypdf` and `python-docx` in `parsers.py`.**
+The libraries are imported only when the corresponding file type is processed. This reduces the API start-up time and the base memory footprint.
 
-**Ring buffer de 50 registros para métricas TurboQuant.**
-Sem banco, sem disco. `collections.deque(maxlen=50)` garante que métricas antigas sejam descartadas automaticamente — zero risco de memory leak em sessões longas.
+---
+
+## TurboQuant and backends
+
+**Embeddings always through Ollama, regardless of the text backend.**
+`llama-server` has no embeddings API that is simply compatible. Separating the responsibilities simplifies the code: Ollama → embeddings, configurable backend → text generation.
+
+**Backend and TurboQuant state in memory (reset on restart).**
+Both are settings of an experiment session, not persistent configuration. Restarting the server returns to the default state on purpose: this is the expected behavior for educational/laboratory use.
+
+**KV cache formula based on the Gemma 3 12B architecture.**
+`tokens × 2 × hidden_dim × layers × bytes_per_value`, where `hidden_dim = head_dim(256) × num_kv_heads(8) = 2048` and `layers = 48`. The values are hardcoded for Gemma 3 12B because it is the project's reference model. The formula is shown in the docs as educational material. If another model is used, the memory metrics will be wrong: this is a known and documented limitation, not a bug.
+
+**TurboQuant metrics with the llama.cpp backend are estimates.**
+llama-server exposes `prompt_tokens` and `completion_tokens` through `usage` in the final chunk, but it does not separate `prompt_eval_duration` from `eval_duration`. The `eval_duration` field receives the total inference time as an approximation. The `tokens_per_sec` and `memory_reduction` values are computed correctly, but `prompt_eval_ms` always shows as `0` for llama.cpp.
+
+**Ring buffer of 50 records for TurboQuant metrics.**
+No database, no disk. `collections.deque(maxlen=50)` guarantees that old metrics are discarded automatically: zero risk of a memory leak in long sessions.
 
 ---
 
 ## Non-Functional Requirements
 
-### Segurança
+### Security
 
-| Requisito | Decisão | Status |
-|-----------|---------|--------|
-| Container não-root | `USER appuser` no Dockerfile — processo uvicorn roda sem privilégios root | ✅ |
-| Dependências sem CVEs conhecidos | `pip-audit` no CI via `vet-sca-reusable.yml`; Dependabot ativo | ✅ |
-| Sem segredos em código | TruffleHog no git history via `trufflehog.yml` | ✅ |
-| SAST sem findings blocking | Semgrep `auto` ruleset em todo push/PR via `cicd.semgrep-reusable.yml` | ✅ |
-| SQL Injection (DDL) | Constantes de módulo com nosemgrep documentado — DDL não parametrizável no PostgreSQL | ✅ falso positivo documentado |
-| Prompt injection (LLM01) | Sistema instrui o modelo a usar apenas o contexto; sem sanitização de conteúdo recuperado | ⚠️ aceito para projeto educacional |
-| Autenticação | Sem autenticação — todos os endpoints públicos | ⚠️ aceito — deploy local |
-| Upload de arquivos maliciosos | Limite de 20 MB; extensões restritas a `{pdf,docx,md,txt}`; deps atualizadas | ✅ parcialmente |
+| Requirement | Decision | Status |
+|-------------|----------|--------|
+| Non-root container | `USER appuser` in the Dockerfile: the uvicorn process runs without root privileges | ✅ |
+| Dependencies without known CVEs | `pip-audit` in CI through `vet-sca-reusable.yml`; Dependabot active | ✅ |
+| No secrets in code | TruffleHog on the git history through `trufflehog.yml` | ✅ |
+| SAST with no blocking findings | Semgrep `auto` ruleset on every push/PR through `cicd.semgrep-reusable.yml` | ✅ |
+| SQL injection (DDL) | Module constants with a documented nosemgrep: DDL cannot be parameterized in PostgreSQL | ✅ documented false positive |
+| Prompt injection (LLM01) | The system prompt tells the model to use only the context; no sanitization of retrieved content | ⚠️ accepted for an educational project |
+| Authentication | No authentication: all endpoints are public | ⚠️ accepted: local deployment |
+| Malicious file uploads | 20 MB limit; extensions restricted to `{pdf,docx,md,txt}`; dependencies kept up to date | ✅ partially |
 
 ### Performance
 
-| Requisito | Decisão |
-|-----------|---------|
-| Ingestão não bloqueia servidor | Processamento sequencial de chunks em threadpool do FastAPI |
-| Streaming SSE sem buffering | Header `X-Accel-Buffering: no` |
-| Connection pool limitado | `maxconn=5` no `ThreadedConnectionPool` |
+| Requirement | Decision |
+|-------------|----------|
+| Ingestion does not block the server | Sequential chunk processing in FastAPI's threadpool |
+| SSE streaming without buffering | `X-Accel-Buffering: no` header |
+| Limited connection pool | `maxconn=5` in the `ThreadedConnectionPool` |

@@ -1,27 +1,27 @@
-# Validation — Re-ranking pós-retrieval
+# Validation: post-retrieval reranking
 
-Smoke tests para verificar que o reranker funciona corretamente e não regride o pipeline existente.
+Smoke tests to verify that the reranker works correctly and does not regress the existing pipeline.
 
 ---
 
-## Pré-requisitos
+## Prerequisites
 
 ```bash
-# Stack no ar com reranker configurado
+# Stack up (the image includes the reranker unless built with WITH_RERANK=0)
 docker compose up --build -d
-# Aguardar "Database ready." nos logs
+# Wait for "Database ready." in the logs
 
-# Pelo menos 5 documentos indexados com conteúdo variado
-# (necessário para top_n=10 ter candidatos suficientes)
+# At least 5 indexed documents with varied content
+# (needed so top_n=10 has enough candidates)
 ```
 
 ---
 
-## 1. Estado inicial (desativado por padrão)
+## 1. Initial state (disabled by default)
 
 ```bash
 curl -s http://localhost:3001/api/reranker/config | python3 -m json.tool
-# Esperado:
+# Expected:
 # {
 #   "enabled": false,
 #   "top_n": 10,
@@ -29,91 +29,101 @@ curl -s http://localhost:3001/api/reranker/config | python3 -m json.tool
 # }
 ```
 
+Note: since v0.3.0 the response also carries `model`, `available`, `loaded`, `loading` and `error`.
+
 ---
 
-## 2. Ativar o reranker
+## 2. Enable the reranker
 
 ```bash
 curl -s -X POST http://localhost:3001/api/reranker/config \
   -H "Content-Type: application/json" \
   -d '{"enabled": true, "top_n": 10, "top_k": 3}' \
   | python3 -m json.tool
-# Esperado: {"enabled": true, "top_n": 10, "top_k": 3}
+# Expected: {"enabled": true, "top_n": 10, "top_k": 3}
 ```
+
+Note: since v0.3.0 the response carries the extra fields from step 1, and the first call starts downloading and loading the model (~85 MB) in the background. Wait for `"loaded": true` in `GET /api/reranker/config` before step 4. Without the `rerank` extra the call returns 422 and says to run `uv sync --extra rerank`.
 
 ---
 
-## 3. Validação de invariante top_n > top_k
+## 3. Invariant validation: top_n > top_k
 
 ```bash
 curl -s -X POST http://localhost:3001/api/reranker/config \
   -H "Content-Type: application/json" \
   -d '{"enabled": true, "top_n": 2, "top_k": 5}'
-# Esperado: HTTP 422 com mensagem de erro descritiva
+# Expected: HTTP 422 with a descriptive error message
 ```
 
 ---
 
-## 4. Query com reranker ativo — verificar evento SSE
+## 4. Query with the reranker enabled: check the SSE event
 
 ```bash
 curl -s -N -X POST http://localhost:3001/api/query \
   -H "Content-Type: application/json" \
-  -d '{"question": "O que é pgvector?", "topK": 3}'
-# Esperado: sequência de eventos SSE:
-#   data: {"type": "token", ...}          (múltiplos)
-#   data: {"type": "sources", ...}        (top_k docs rerankeados)
+  -d '{"question": "What is pgvector?", "topK": 3}'
+# Expected: a sequence of SSE events:
+#   data: {"type": "token", ...}          (many)
+#   data: {"type": "sources", ...}        (top_k reranked docs)
 #   data: {"type": "reranker", "record": {"latency_ms": ..., ...}}
-#   data: {"type": "metrics", ...}        (TurboQuant, se ativo)
+#   data: {"type": "metrics", ...}        (KV-cache lab data)
 ```
 
-Verificar que `sources` contém exatamente `top_k` (3) documentos.
+Check that `sources` contains exactly `top_k` (3) documents.
+
+Note: the `metrics` event is sent with every answer, not only when the KV-cache lab (formerly "TurboQuant") is enabled, and the `reranker` event also carries a `summary`.
 
 ---
 
-## 5. Comparação de ranking com e sem reranker
+## 5. Ranking comparison with and without the reranker
 
 ```bash
-# Sem reranker
+# Without the reranker
 curl -s -X POST http://localhost:3001/api/reranker/config \
   -H "Content-Type: application/json" \
   -d '{"enabled": false, "top_n": 10, "top_k": 3}'
 
 curl -s -N -X POST http://localhost:3001/api/query \
   -H "Content-Type: application/json" \
-  -d '{"question": "sua pergunta de teste"}' \
-  | grep '"type":"sources"' | python3 -m json.tool
+  -d '{"question": "your test question"}' \
+  | grep '"type": "sources"' | sed 's/^data: //' | python3 -m json.tool
 
-# Com reranker
+# With the reranker
 curl -s -X POST http://localhost:3001/api/reranker/config \
   -H "Content-Type: application/json" \
   -d '{"enabled": true, "top_n": 10, "top_k": 3}'
 
 curl -s -N -X POST http://localhost:3001/api/query \
   -H "Content-Type: application/json" \
-  -d '{"question": "sua pergunta de teste"}' \
-  | grep '"type":"sources"' | python3 -m json.tool
+  -d '{"question": "your test question"}' \
+  | grep '"type": "sources"' | sed 's/^data: //' | python3 -m json.tool
 ```
 
-Comparar os `id` e `similarity` dos docs em cada resposta. Com reranker ativo, a ordem deve diferir da similaridade cosseno pura.
+Compare the `id` and `similarity` of the docs in each response. With the reranker enabled, the order should differ from pure cosine similarity.
+
+Note: the events are written as `data: {"type": "sources", ...}` (with a space after the colon), so the `grep` pattern has one, and `sed` strips the `data: ` prefix so that `json.tool` can parse the line.
 
 ---
 
-## 6. Métricas de reranking
+## 6. Reranking metrics
 
 ```bash
-# Após pelo menos 1 query com reranker ativo:
+# After at least 1 query with the reranker enabled:
 curl -s http://localhost:3001/api/reranker/metrics | python3 -m json.tool
-# Esperado:
+# Expected:
 # {
-#   "records": [{"latency_ms": ..., "rank_before": [...], "rank_after": [...], ...}],
-#   "summary": {"avg_latency_ms": ..., "avg_rank_delta": ...}
+#   "records": [{"latency_ms": ..., "rank_changes": [{"id": ..., "from": ..., "to": ...}], ...}],
+#   "summary": {"count": ..., "avg_latency_ms": ..., "avg_rank_improvement": ...}
 # }
 ```
 
+Note: the plan called these fields `rank_before` / `rank_after` and `avg_rank_delta`. The implementation names them `rank_changes` and `avg_rank_improvement`.
+
 ---
 
-## 7. Regressão — pipeline sem reranker deve ser idêntico ao anterior
+## 7. Regression: the pipeline without the reranker must be identical to the previous one
 
 ```bash
 curl -s -X POST http://localhost:3001/api/reranker/config \
@@ -122,16 +132,16 @@ curl -s -X POST http://localhost:3001/api/reranker/config \
 
 curl -s -N -X POST http://localhost:3001/api/query \
   -H "Content-Type: application/json" \
-  -d '{"question": "O que é pgvector?", "topK": 3}'
-# Esperado: SEM evento {"type": "reranker"} no stream
-# Demais eventos (token, sources, metrics) devem funcionar normalmente
+  -d '{"question": "What is pgvector?", "topK": 3}'
+# Expected: NO {"type": "reranker"} event in the stream
+# The other events (token, sources, metrics) must work normally
 ```
 
 ---
 
-## 8. Benchmark de latência (spike)
+## 8. Latency benchmark (spike)
 
-Script para medir latência do reranker isolada, a ser usado no Passo 0 do plan:
+A script to measure the reranker's latency in isolation, to be used in Step 0 of the plan. It needs the optional extra (`uv sync --extra rerank`):
 
 ```python
 import time
@@ -139,24 +149,24 @@ import time
 from sentence_transformers import CrossEncoder
 model = CrossEncoder("cross-encoder/ms-marco-MiniLM-L-6-v2")
 
-query = "O que é pgvector?"
-chunks = ["chunk de teste " * 50] * 10  # simula top_n=10
+query = "What is pgvector?"
+chunks = ["test chunk " * 50] * 10  # simulates top_n=10
 
 start = time.perf_counter()
 pairs = [(query, c) for c in chunks]
 scores = model.predict(pairs)
 elapsed = (time.perf_counter() - start) * 1000
-print(f"sentence-transformers: {elapsed:.1f}ms para {len(chunks)} pares")
+print(f"sentence-transformers: {elapsed:.1f}ms for {len(chunks)} pairs")
 ```
 
-**Threshold de aceitação:** < 2000ms em CPU para `top_n=10`.
+**Acceptance threshold:** < 2000ms on CPU for `top_n=10`.
 
 ---
 
 ## Cleanup
 
 ```bash
-# Desativar reranker após testes
+# Disable the reranker after the tests
 curl -s -X POST http://localhost:3001/api/reranker/config \
   -H "Content-Type: application/json" \
   -d '{"enabled": false, "top_n": 10, "top_k": 3}'
@@ -164,44 +174,45 @@ curl -s -X POST http://localhost:3001/api/reranker/config \
 
 ---
 
-## 9. Segurança (shift-left)
+## 9. Security (shift-left)
 
 ```bash
-# SAST — 0 findings blocking
+# SAST: 0 blocking findings
 uv tool run semgrep --config auto src/ --text
-# Esperado: "Findings: 0 (0 blocking)"
+# Expected: 0 blocking findings (the CI job runs: semgrep --config auto --severity=ERROR --error)
 
-# SCA — 0 vulnerabilidades
+# SCA: 0 vulnerabilities
 uv tool run --python 3.12 pip-audit --requirement <(uv export --no-hashes --no-dev)
-# Esperado: "No known vulnerabilities found"
+# Expected: "No known vulnerabilities found"
 
-# top_n sem cap absoluto — comportamento sob valor extremo
+# top_n with no absolute cap: behavior under an extreme value
 curl -s -X POST http://localhost:3001/api/reranker/config \
   -H "Content-Type: application/json" \
   -d '{"enabled": true, "top_n": 50, "top_k": 3}'
-# Esperado: aceito (50 é o max da UI); documentar latência do cross-encoder com 50 pares
+# Expected: accepted (50 is the maximum); document the cross-encoder latency with 50 pairs
 
-# Exposição de queries em métricas
+# Exposure of queries in the metrics
 curl -s http://localhost:3001/api/reranker/metrics | python3 -c "
 import sys, json
-records = json.load(sys.stdin)
+records = json.load(sys.stdin)['records']
 for r in records:
     if 'query' in r:
-        print('WARN: campo query exposto:', r['query'][:50])
+        print('WARN: query field exposed:', r['query'][:50])
 "
-# Esperado (single-tenant educacional): campo query presente — aceito
-# Em ambiente multi-tenant: remover campo query das métricas
+# Expected: nothing printed (the metrics no longer store the question)
 ```
+
+Note: since v0.3.0 the server rejects `top_n` above 50 with HTTP 422 (before, 50 was only the UI maximum), and the `query` field is no longer stored. Before that, the expected result of the last check was "query field present: accepted for single-tenant educational use; in a multi-tenant environment, remove the query field from the metrics".
 
 ---
 
-## Indicadores de falha
+## Failure indicators
 
-| Sintoma | Causa provável |
-|---------|---------------|
-| Evento `reranker` ausente com `enabled=true` | `reranker.rerank()` não está sendo chamado em `src/rag.py` |
-| `sources` com mais de `top_k` docs | `reranker.rerank()` não está truncando corretamente |
-| `sources` com `top_n` docs (sem redução) | Reranker ativo mas retornando lista original sem corte |
-| Latência total > 5s com reranker | `top_n` muito alto ou modelo não carregado em GPU |
-| HTTP 500 na primeira query com reranker | Modelo não encontrado ou `sentence-transformers` não instalado |
-| Invariante `top_n > top_k` não retorna 422 | Validação ausente em `POST /api/reranker/config` |
+| Symptom | Probable cause |
+|---------|----------------|
+| `reranker` event missing with `enabled=true` | `reranker.rerank_with_record()` is not being called in `src/rag.py` |
+| `sources` with more than `top_k` docs | `reranker.rerank()` is not truncating correctly |
+| `sources` with `top_n` docs (no reduction) | Reranker enabled but returning the original list without cutting it |
+| Total latency > 5s with the reranker | `top_n` too high or the model is not loaded on GPU |
+| Error on the first query with the reranker (an `error` event in the stream) | The model could not be downloaded (see `error` in `GET /api/reranker/config`) or `sentence-transformers` is not installed (`uv sync --extra rerank`) |
+| The `top_n > top_k` invariant does not return 422 | Validation missing in `POST /api/reranker/config` |

@@ -1,35 +1,35 @@
-# Plan — naive-rag (retroativo)
+# Plan: naive-rag (retroactive)
 
-Registro das tarefas concluídas, derivado do estado atual do código.
+Record of the completed tasks, derived from the state of the code at the time.
 
 ---
 
-## Fase 1 — Core RAG
+## Phase 1: Core RAG
 
-- [x] Script educacional mínimo `rag.py` (raiz) — pipeline com embeddings em memória, sem banco
-- [x] Notebook `rag.ipynb` — versão explorável passo a passo do mesmo script
-- [x] `src/embeddings.py` — `AsyncClient` Ollama, expõe `get_embedding(text)` e `client`
-- [x] `src/db.py` — `init_db()` com DDL idempotente, `ThreadedConnectionPool`, `find_similar()` com distância cosseno via operador `<=>`
-- [x] `src/chunker.py` — recursive character text splitter; separadores em cascata `\n\n > \n > ". " > " "`; sobreposição de contexto entre chunks
-- [x] `src/rag.py` — `rag_stream()` como `AsyncGenerator` produzindo linhas SSE: tokens, fontes e métricas
-- [x] `src/routes/query.py` — `POST /api/query` com `StreamingResponse` e headers anti-buffering
-- [x] `src/main.py` — FastAPI com `lifespan` para `init_db()`, rotas montadas antes do `StaticFiles`
-- [x] `public/` — frontend vanilla (HTML + CSS + JS) servido como arquivos estáticos
-- [x] `docker-compose.yml` + `Dockerfile` — API e PostgreSQL em containers; Ollama no host
+- [x] Minimal educational script `rag.py` (root): pipeline with in-memory embeddings, no database
+- [x] Notebook `rag.ipynb`: an explorable, step-by-step version of the same script
+- [x] `src/embeddings.py`: Ollama `AsyncClient`, exposes `get_embedding(text)` and `client`
+- [x] `src/db.py`: `init_db()` with idempotent DDL, `ThreadedConnectionPool`, `find_similar()` with cosine distance through the `<=>` operator
+- [x] `src/chunker.py`: recursive character text splitter; cascading separators `\n\n > \n > ". " > " "`; context overlap between chunks
+- [x] `src/rag.py`: `rag_stream()` as an `AsyncGenerator` that produces SSE lines: tokens, sources and metrics
+- [x] `src/routes/query.py`: `POST /api/query` with `StreamingResponse` and anti-buffering headers
+- [x] `src/main.py`: FastAPI with a `lifespan` for `init_db()`, routes mounted before `StaticFiles`
+- [x] `public/`: vanilla frontend (HTML + CSS + JS) served as static files
+- [x] `docker-compose.yml` + `Dockerfile`: API and PostgreSQL in containers; Ollama on the host
 
-## Fase 2 — Ingestão de arquivos
+## Phase 2: File ingestion
 
-- [x] `src/parsers.py` — `extract_text()` para PDF (`pypdf`), DOCX (`python-docx`), MD, TXT; `validate_file()` com lista de extensões suportadas; lazy import das bibliotecas pesadas
-- [x] `src/routes/upload.py` — `POST /api/upload` multipart; limite de 20 MB; `chunkSize` e `overlap` via `Form`; ingestão sequencial de chunks
-- [x] `src/routes/documents.py` — CRUD completo: `POST/GET/DELETE /api/documents` (docs avulsos) + `GET/DELETE /api/documents/files` (por `source_file`)
-- [x] `src/db.py` — migração automática não-destrutiva: `ALTER TABLE ADD COLUMN IF NOT EXISTS source_file TEXT` e `chunk_index INTEGER`
-- [x] `src/db.py` — `list_files()` agrupado por `source_file` com contagem de chunks; `delete_file()` em lote
+- [x] `src/parsers.py`: `extract_text()` for PDF (`pypdf`), DOCX (`python-docx`), MD, TXT; `validate_file()` with the list of supported extensions; lazy import of the heavy libraries
+- [x] `src/routes/upload.py`: multipart `POST /api/upload`; 20 MB limit; `chunkSize` and `overlap` through `Form`; sequential ingestion of chunks
+- [x] `src/routes/documents.py`: full CRUD: `POST/GET/DELETE /api/documents` (standalone docs) + `GET/DELETE /api/documents/files` (by `source_file`)
+- [x] `src/db.py`: non-destructive automatic migration: `ALTER TABLE ADD COLUMN IF NOT EXISTS source_file TEXT` and `chunk_index INTEGER`
+- [x] `src/db.py`: `list_files()` grouped by `source_file` with a chunk count; batch `delete_file()`
 
-## Fase 3 — Backends alternativos e TurboQuant
+## Phase 3: Alternative backends and TurboQuant
 
-- [x] `src/backend.py` — estado de backend em memória (`ollama | llamacpp`), thread-safe com `threading.Lock`
-- [x] `src/rag.py` — branch llama.cpp via `httpx.AsyncClient` streamando da API OpenAI-compatible do `llama-server`; coleta de `usage` no chunk final para métricas
-- [x] `src/turboquant.py` — estado de modo (`off | standard | aggressive`), fórmula de memória KV (`tokens × 2 × hidden_dim × layers × bpv`), ring buffer de 50 métricas, `get_summary()` com médias por modo
-- [x] `src/main.py` — endpoints `GET/POST /api/turboquant/config`, `GET /api/turboquant/metrics`, `GET/POST /api/backend/config`
-- [x] `src/db.py` — suporte a `halfvec` automático para `EMBEDDING_DIM > 2000` (ops class e cast type ajustados)
-- [x] `docs/turboquant.md` — documentação da fórmula, modos, endpoints e como iniciar o llama-server
+- [x] `src/backend.py`: in-memory backend state (`ollama | llamacpp`), thread-safe with `threading.Lock`
+- [x] `src/rag.py`: llama.cpp branch through `httpx.AsyncClient`, streaming from the OpenAI-compatible `llama-server` API; collects `usage` from the final chunk for metrics
+- [x] `src/turboquant.py`: mode state (`off | standard | aggressive`), KV memory formula (`tokens × 2 × hidden_dim × layers × bpv`), ring buffer of 50 metrics, `get_summary()` with averages per mode
+- [x] `src/main.py`: `GET/POST /api/turboquant/config`, `GET /api/turboquant/metrics`, `GET/POST /api/backend/config` endpoints
+- [x] `src/db.py`: automatic `halfvec` support for `EMBEDDING_DIM > 2000` (ops class and cast type adjusted)
+- [x] `docs/turboquant.md`: documentation of the formula, the modes, the endpoints and how to start llama-server
